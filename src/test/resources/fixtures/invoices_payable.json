@@ -1,0 +1,12 @@
+[
+  {
+    "id": 9002,
+    "amount": 300000,
+    "status": "payable",
+    "postal_address": "آدرس آزمایشی دوم",
+    "shipping_cost": 50000,
+    "items": [
+      {"product_id": 101, "title": "فنجان سرامیکی دست‌ساز", "quantity": 1, "price": 250000}
+    ]
+  }
+]

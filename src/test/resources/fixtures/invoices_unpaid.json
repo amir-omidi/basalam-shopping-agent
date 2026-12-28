@@ -1,0 +1,12 @@
+[
+  {
+    "id": 9001,
+    "amount": 275000,
+    "status": "unpaid",
+    "postal_address": "آدرس آزمایشی",
+    "shipping_cost": 25000,
+    "items": [
+      {"product_id": 101, "title": "فنجان سرامیکی دست‌ساز", "quantity": 1, "price": 250000}
+    ]
+  }
+]

@@ -1,0 +1,730 @@
+package com.basalam.basalam;
+
+import com.basalam.config.AppConfig;
+import com.basalam.model.Category;
+import com.basalam.model.CustomerOrder;
+import com.basalam.model.Invoice;
+import com.basalam.model.InvoiceItem;
+import com.basalam.model.PaymentCallResult;
+import com.basalam.model.Product;
+import com.basalam.model.ShippingInfo;
+import com.basalam.model.UserProfile;
+import com.basalam.model.WalletBalance;
+import com.basalam.util.Json;
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public class HttpBasalamApi implements BasalamApi {
+    private static final Set<String> CONTAINER_FIELDS = Set.of(
+            "data", "products", "results", "items", "hits", "docs", "records", "list",
+            "result", "content", "edges", "nodes", "source", "_source", "document", "product",
+            "invoices", "unpaid_invoices", "payable_invoices", "orders", "customer_orders"
+    );
+
+    private final AppConfig config;
+    private final HttpClient http;
+
+    public HttpBasalamApi(AppConfig config) {
+        this.config = config;
+        this.http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(config.httpConnectTimeoutMs))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+    }
+
+    @Override
+    public List<Product> searchProducts(String query, int rows, int start) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("q", query);
+        body.put("rows", rows);
+        body.put("start", start);
+        String raw = send("POST", "/v1/products/search", null, Json.write(body), true);
+        List<Product> products = parseProductList(parseOrNull(raw));
+        if (!products.isEmpty()) {
+            return products;
+        }
+        // Documented fallback when the undocumented search response is empty/unrecognized.
+        String queryString = "product_title=" + urlEncode(query) + "&per_page=" + Math.min(Math.max(rows, 1), 50) + "&sort=id:desc";
+        String fallbackRaw = send("GET", "/v2/products", queryString, null, true);
+        return parseProductList(parseOrNull(fallbackRaw));
+    }
+
+    @Override
+    public Product getProductDetails(long productId) {
+        String raw = send("GET", "/v1/products/" + productId, null, null, true);
+        JsonNode node = parse(raw);
+        Product parsed = parseProduct(node, true);
+        if (parsed == null) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product detail response");
+        }
+        return parsed.id() == productId ? parsed : copyWithId(parsed, productId);
+    }
+
+    @Override
+    public List<Category> listCategories() {
+        String raw = send("GET", "/v1/categories", null, null, true);
+        JsonNode root = parse(raw);
+        JsonNode data = root.isArray() ? root : root.path("data");
+        List<Category> out = new ArrayList<>();
+        if (data.isArray()) {
+            for (JsonNode n : data) {
+                Category c = parseCategory(n);
+                if (c != null) out.add(c);
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public ShippingInfo getShippingInfo(long productId) {
+        String raw = send("GET", "/v1/shipping/profile-products/" + productId + "/shipping-info", null, null, true);
+        JsonNode root = parse(raw);
+        List<ShippingInfo.Zone> zones = new ArrayList<>();
+        for (JsonNode z : root.path("shipping_zones")) {
+            if (z.isObject()) {
+                zones.add(new ShippingInfo.Zone(longField(z, "id", 0), text(z, "title")));
+            }
+        }
+        List<ShippingInfo.FreeZone> freeZones = new ArrayList<>();
+        for (JsonNode z : root.path("free_shipping_zones")) {
+            if (z.isObject()) {
+                freeZones.add(new ShippingInfo.FreeZone(longField(z, "id", 0), text(z, "title"), longFieldOrNull(z, "threshold")));
+            }
+        }
+        return new ShippingInfo(
+                longField(root, "product_id", productId),
+                longField(root, "vendor_id", 0),
+                zones,
+                freeZones
+        );
+    }
+
+    @Override
+    public UserProfile getMe() {
+        String raw = send("GET", "/v1/users/me", null, null, true, Map.of("with-out-vendor", "true"));
+        JsonNode root = parse(raw);
+        long id = longField(root, "id", 0);
+        if (id <= 0) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "User profile has no id");
+        }
+        return new UserProfile(id, text(root, "name"));
+    }
+
+    @Override
+    public WalletBalance getWalletBalance(long userId) {
+        String raw = send("POST", "/v1/users/" + userId + "/balance", null, Json.write(balanceFilterBody()), true);
+        JsonNode root = parse(raw);
+        Long amount = findFirstNumber(root);
+        if (amount == null) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "Wallet balance response has no number");
+        }
+        return new WalletBalance(amount);
+    }
+
+    @Override
+    public JsonNode getActiveBasket() {
+        String raw = send("GET", "/v1/baskets", "refresh=false", null, true);
+        return parse(raw);
+    }
+
+    @Override
+    public List<Invoice> getUnpaidInvoices() {
+        String raw = send("GET", "/v1/invoices/unpaid", "page=1&per_page=20&sort=DESC", null, true);
+        return parseInvoices(parse(raw));
+    }
+
+    @Override
+    public List<Invoice> getUnpaidInvoice(long invoiceId) {
+        String raw = send("GET", "/v1/invoices/unpaid", "invoice_id=" + invoiceId + "&page=1&per_page=20&sort=DESC", null, true);
+        List<Invoice> out = new ArrayList<>();
+        for (Invoice inv : parseInvoices(parse(raw))) {
+            if (inv.id() == invoiceId) {
+                out.add(inv);
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public List<Invoice> getPayableInvoices() {
+        String raw = send("GET", "/v1/invoices/payable", "page=1&per_page=20", null, true);
+        return parseInvoices(parse(raw));
+    }
+
+    @Override
+    public List<CustomerOrder> getCustomerOrders() {
+        String raw = send("GET", "/v1/customer-orders", "per_page=20&sort=" + urlEncode("paid_at:desc"), null, true);
+        JsonNode root = parse(raw);
+        JsonNode data = root.isArray() ? root : root.path("data");
+        List<CustomerOrder> out = new ArrayList<>();
+        if (data.isArray()) {
+            for (JsonNode order : data) {
+                CustomerOrder parsed = parseCustomerOrder(order);
+                if (parsed != null) out.add(parsed);
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public PaymentCallResult createPayment(long invoiceId, String driver, long amount, String callback) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        Map<String, Object> driverBody = new LinkedHashMap<>();
+        driverBody.put("amount", amount);
+        body.put("pay_drivers", Map.of(driver, driverBody));
+        body.put("callback", callback);
+        String raw = send("POST", "/v1/invoices/" + invoiceId + "/payments", null, Json.write(body), false);
+        JsonNode root = parseOrNull(raw);
+        return new PaymentCallResult(extractRedirectUrl(root), raw);
+    }
+
+    private String send(String method, String path, String query, String jsonBody, boolean safeRead) {
+        return send(method, path, query, jsonBody, safeRead, Map.of());
+    }
+
+    private String send(String method, String path, String query, String jsonBody, boolean safeRead, Map<String, String> extraHeaders) {
+        if (!AllowList.isAllowed(method, path)) {
+            throw new BasalamException(BasalamException.Kind.NOT_ALLOWED, "Endpoint is not allow-listed: " + method + " " + path);
+        }
+        URI uri = URI.create(config.basalamBaseUrl + path + (query == null || query.isBlank() ? "" : "?" + query));
+        int attempts = safeRead ? Math.max(1, config.httpMaxRetries + 1) : 1;
+        BasalamException last = null;
+        for (int attempt = 0; attempt < attempts; attempt++) {
+            try {
+                HttpRequest.Builder rb = HttpRequest.newBuilder(uri)
+                        .timeout(Duration.ofMillis(config.httpRequestTimeoutMs))
+                        .header("Accept", "application/json")
+                        .header("User-Agent", "basalam-shopping-agent/1.0");
+                if (!config.basalamToken.isBlank()) {
+                    rb.header("Authorization", "Bearer " + config.basalamToken);
+                }
+                for (Map.Entry<String, String> h : extraHeaders.entrySet()) {
+                    rb.header(h.getKey(), h.getValue());
+                }
+                if (jsonBody != null) {
+                    rb.header("Content-Type", "application/json");
+                    rb.method(method, HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8));
+                } else {
+                    rb.method(method, HttpRequest.BodyPublishers.noBody());
+                }
+                HttpResponse<String> response = http.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                int status = response.statusCode();
+                if (status >= 200 && status < 300) {
+                    return response.body() == null ? "" : response.body();
+                }
+                BasalamException.Kind kind = status == 401 ? BasalamException.Kind.AUTH
+                        : status == 403 ? BasalamException.Kind.FORBIDDEN
+                        : BasalamException.Kind.HTTP;
+                last = new BasalamException(kind, status, "Basalam HTTP " + status + " for " + method + " " + path);
+                boolean retryable = safeRead && (status == 429 || status >= 500);
+                if (!retryable) {
+                    throw last;
+                }
+            } catch (HttpTimeoutException e) {
+                last = new BasalamException(BasalamException.Kind.TIMEOUT, "Basalam request timed out: " + method + " " + path, e);
+            } catch (IOException e) {
+                last = new BasalamException(BasalamException.Kind.NETWORK, "Basalam network error: " + method + " " + path, e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new BasalamException(BasalamException.Kind.NETWORK, "Interrupted", e);
+            }
+            if (attempt + 1 < attempts) {
+                sleepBackoff(attempt);
+            }
+        }
+        throw last == null ? new BasalamException(BasalamException.Kind.NETWORK, "Basalam request failed") : last;
+    }
+
+    private static void sleepBackoff(int attempt) {
+        try {
+            Thread.sleep(150L * (1L << Math.min(attempt, 4)));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static JsonNode parse(String raw) {
+        try {
+            JsonNode node = Json.MAPPER.readTree(raw == null || raw.isBlank() ? "{}" : raw);
+            if (node == null) {
+                throw new BasalamException(BasalamException.Kind.PARSE, "Empty JSON response");
+            }
+            return node;
+        } catch (IOException e) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "Invalid JSON response from Basalam", e);
+        }
+    }
+
+    private static JsonNode parseOrNull(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return Json.MAPPER.readTree(raw);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static List<Product> parseProductList(JsonNode root) {
+        List<Product> out = new ArrayList<>();
+        if (root == null) {
+            return out;
+        }
+        collectProducts(root, out, 0);
+        return out;
+    }
+
+    private static void collectProducts(JsonNode node, List<Product> out, int depth) {
+        if (node == null || depth > 6 || out.size() >= 200) {
+            return;
+        }
+        if (node.isArray()) {
+            for (JsonNode child : node) {
+                if (looksLikeProduct(child)) {
+                    Product p = parseProduct(child, false);
+                    if (p != null) out.add(p);
+                } else {
+                    collectProducts(child, out, depth + 1);
+                }
+            }
+            return;
+        }
+        if (node.isObject()) {
+            if (looksLikeProduct(node) && depth > 0) {
+                Product p = parseProduct(node, false);
+                if (p != null) out.add(p);
+                return;
+            }
+            for (String field : CONTAINER_FIELDS) {
+                if (node.has(field)) {
+                    collectProducts(node.get(field), out, depth + 1);
+                }
+            }
+        }
+    }
+
+    private static boolean looksLikeProduct(JsonNode node) {
+        if (node == null || !node.isObject()) return false;
+        boolean hasId = node.hasNonNull("id") || node.hasNonNull("product_id") || node.hasNonNull("productId");
+        boolean hasTitle = node.hasNonNull("title") || node.hasNonNull("name");
+        return hasId && hasTitle;
+    }
+
+    private static Product parseProduct(JsonNode node, boolean detail) {
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        long id = longField(node, "id", longField(node, "product_id", 0));
+        if (id <= 0) {
+            return null;
+        }
+        String title = text(node, "title");
+        if (title.isBlank()) title = text(node, "name");
+        JsonNode vendor = node.path("vendor");
+        JsonNode category = node.path("category");
+        JsonNode shippingData = node.path("shipping_data");
+        Integer variantStock = null;
+        JsonNode variants = node.path("variants");
+        if (variants.isArray() && !variants.isEmpty()) {
+            int sum = 0;
+            for (JsonNode v : variants) {
+                if (v.isObject()) sum += intField(v, "stock", 0);
+            }
+            variantStock = sum;
+        }
+        Boolean saleable = boolField(node, "is_saleable");
+        if (saleable == null) saleable = boolField(node, "saleable");
+        if (Boolean.FALSE.equals(saleable) && detail) {
+            // keep field; filtering happens in code
+        }
+        return Product.builder()
+                .id(id)
+                .title(title)
+                .price(longFieldOrNull(node, "price"))
+                .rating(doubleField(node, "rating"))
+                .reviewCount(intFieldOrNull(node, "review_count"))
+                .inventory(intFieldOrNull(node, "inventory"))
+                .variantStock(variantStock)
+                .canAddToCart(boolField(node, "can_add_to_cart"))
+                .saleable(saleable)
+                .imageUrl(photoUrl(node))
+                .productUrl(textOrNull(node, "url"))
+                .vendorName(text(vendor, "title"))
+                .vendorId(longFieldOrNull(vendor, "id"))
+                .categoryTitle(!text(category, "title").isBlank() ? text(category, "title") : text(category, "name"))
+                .preparationDays(intFieldOrNull(node, "preparation_day"))
+                .freeShipping(boolField(node, "is_free_shipping"))
+                .shippingIllegalIran(shippingData.isObject() ? boolField(shippingData, "illegal_for_iran") : null)
+                .shippingIllegalSameCity(shippingData.isObject() ? boolField(shippingData, "illegal_for_same_city") : null)
+                .summary(trim(textOrNull(node, "summary"), 500))
+                .detailLoaded(detail)
+                .build();
+    }
+
+    private static Product copyWithId(Product p, long id) {
+        return Product.builder()
+                .id(id).title(p.title()).price(p.price()).rating(p.rating())
+                .reviewCount(p.reviewCount()).inventory(p.inventory()).variantStock(p.variantStock())
+                .canAddToCart(p.canAddToCart()).saleable(p.saleable()).imageUrl(p.imageUrl())
+                .productUrl(p.productUrl()).vendorName(p.vendorName()).vendorId(p.vendorId())
+                .categoryTitle(p.categoryTitle()).preparationDays(p.preparationDays())
+                .freeShipping(p.freeShipping()).shippingIllegalIran(p.shippingIllegalIran())
+                .shippingIllegalSameCity(p.shippingIllegalSameCity()).summary(p.summary())
+                .detailLoaded(p.detailLoaded()).build();
+    }
+
+    private static String photoUrl(JsonNode node) {
+        JsonNode photo = node.path("photo");
+        String fromPhoto = photoUrlFromNode(photo);
+        if (fromPhoto != null) return fromPhoto;
+        JsonNode photos = node.path("photos");
+        if (photos.isArray()) {
+            for (JsonNode p : photos) {
+                String u = photoUrlFromNode(p);
+                if (u != null) return u;
+            }
+        }
+        return null;
+    }
+
+    private static String photoUrlFromNode(JsonNode photo) {
+        if (photo == null || photo.isMissingNode() || photo.isNull()) return null;
+        if (photo.isTextual()) return photo.asText();
+        if (photo.isObject()) {
+            for (String key : List.of("md", "lg", "sm", "original", "xs", "url")) {
+                if (photo.hasNonNull(key) && photo.get(key).isTextual()) {
+                    return photo.get(key).asText();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Category parseCategory(JsonNode node) {
+        if (node == null || !node.isObject()) return null;
+        long id = longField(node, "id", 0);
+        if (id <= 0) return null;
+        List<Category> children = new ArrayList<>();
+        JsonNode ch = node.path("children");
+        if (ch.isArray()) {
+            for (JsonNode c : ch) {
+                Category parsed = parseCategory(c);
+                if (parsed != null) children.add(parsed);
+            }
+        }
+        return new Category(id, text(node, "title"), children);
+    }
+
+    private static List<Invoice> parseInvoices(JsonNode root) {
+        List<Invoice> out = new ArrayList<>();
+        if (root == null || root.isNull()) {
+            return out;
+        }
+        if (root.isArray()) {
+            for (JsonNode n : root) addInvoiceNode(n, out);
+            return out;
+        }
+        if (root.isObject()) {
+            if (looksLikeInvoice(root)) {
+                addInvoiceNode(root, out);
+                return out;
+            }
+            boolean foundArray = false;
+            for (String field : List.of("data", "invoices", "unpaid_invoices", "payable_invoices", "results", "items", "records", "list")) {
+                if (root.has(field)) {
+                    JsonNode arr = root.get(field);
+                    if (arr.isArray()) {
+                        foundArray = true;
+                        for (JsonNode n : arr) addInvoiceNode(n, out);
+                    } else if (arr.isObject() && !arr.isEmpty()) {
+                        // Some undocumented responses nest the list one level deeper.
+                        List<Invoice> nested = parseInvoices(arr);
+                        if (!nested.isEmpty()) {
+                            foundArray = true;
+                            out.addAll(nested);
+                        }
+                    }
+                }
+            }
+            if (foundArray) return out;
+            if (root.isEmpty()) {
+                throw new BasalamException(BasalamException.Kind.PARSE, "Invoice response is an empty object; shape not confirmed by Phase 0");
+            }
+            throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized invoice response shape");
+        }
+        throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized invoice response");
+    }
+
+    private static void addInvoiceNode(JsonNode n, List<Invoice> out) {
+        if (n == null) return;
+        JsonNode candidate = n;
+        if (n.isObject() && !looksLikeInvoice(n)) {
+            for (String wrapper : List.of("invoice", "data")) {
+                if (n.has(wrapper) && n.get(wrapper).isObject()) {
+                    candidate = n.get(wrapper);
+                    break;
+                }
+            }
+        }
+        Invoice inv = parseInvoice(candidate);
+        if (inv != null) out.add(inv);
+    }
+
+    private static boolean looksLikeInvoice(JsonNode node) {
+        if (node == null || !node.isObject()) return false;
+        boolean hasId = node.hasNonNull("id") || node.hasNonNull("invoice_id") || node.hasNonNull("invoiceId");
+        boolean hasMoney = node.hasNonNull("amount") || node.hasNonNull("payable_amount") || node.hasNonNull("final_amount")
+                || node.hasNonNull("total_amount") || node.hasNonNull("total") || node.hasNonNull("price");
+        boolean hasItems = node.has("items") || node.has("products") || node.has("invoice_items")
+                || node.has("basket_items") || node.has("lines") || node.has("order_items");
+        return hasId && (hasMoney || hasItems);
+    }
+
+    private static Invoice parseInvoice(JsonNode node) {
+        if (node == null || !node.isObject()) return null;
+        long id = longField(node, "id", longField(node, "invoice_id", longField(node, "invoiceId", 0)));
+        if (id <= 0) return null;
+        Long amount = firstLong(node, "amount", "payable_amount", "final_amount", "total_amount", "total", "price");
+        List<InvoiceItem> items = new ArrayList<>();
+        for (String field : List.of("items", "products", "invoice_items", "basket_items", "lines", "order_items")) {
+            JsonNode arr = node.path(field);
+            if (arr.isArray()) {
+                for (JsonNode it : arr) {
+                    InvoiceItem item = parseInvoiceItem(it);
+                    if (item != null) items.add(item);
+                }
+                if (!items.isEmpty()) break;
+            }
+        }
+        String recipient = findRecipientAddress(node);
+        Long shippingCost = firstLong(node, "shipping_cost", "shippingCost", "delivery_cost");
+        String status = invoiceStatus(node);
+        return new Invoice(id, amount, items, recipient, shippingCost, status);
+    }
+
+    private static InvoiceItem parseInvoiceItem(JsonNode node) {
+        if (node == null || !node.isObject()) return null;
+        JsonNode product = node.path("product");
+        Long productId = longFieldOrNull(node, "product_id");
+        if (productId == null) productId = longFieldOrNull(product, "id");
+        if (productId == null) productId = longFieldOrNull(node, "id");
+        String title = text(node, "title");
+        if (title.isBlank()) title = text(node, "name");
+        if (title.isBlank()) title = text(product, "title");
+        if (title.isBlank()) title = text(product, "name");
+        Long price = firstLong(node, "price", "unit_price", "amount");
+        Integer quantity = intFieldOrNull(node, "quantity");
+        if (productId == null && title.isBlank()) return null;
+        return new InvoiceItem(productId, title, quantity, price);
+    }
+
+    private static String findRecipientAddress(JsonNode node) {
+        for (String key : List.of("postal_address", "address")) {
+            if (node.hasNonNull(key) && node.get(key).isTextual()) return node.get(key).asText();
+        }
+        for (String path : List.of("recipient", "customer.recipient")) {
+            JsonNode r = node.path(path);
+            if (r.isObject()) {
+                String addr = text(r, "postal_address");
+                if (!addr.isBlank()) return addr;
+                addr = text(r, "address");
+                if (!addr.isBlank()) return addr;
+            }
+        }
+        return null;
+    }
+
+    private static String invoiceStatus(JsonNode node) {
+        JsonNode status = node.path("status");
+        if (status.isTextual()) return status.asText();
+        if (status.isObject()) {
+            String t = text(status, "title");
+            if (!t.isBlank()) return t;
+            t = text(status, "name");
+            if (!t.isBlank()) return t;
+        }
+        String state = text(node, "state");
+        return state.isBlank() ? null : state;
+    }
+
+    private static CustomerOrder parseCustomerOrder(JsonNode node) {
+        if (node == null || !node.isObject()) return null;
+        long id = longField(node, "id", 0);
+        if (id <= 0) return null;
+        Long amount = firstLong(node, "amount", "total_amount", "total");
+        String paidAt = textOrNull(node, "paid_at");
+        List<Long> productIds = new ArrayList<>();
+        JsonNode parcels = node.path("parcels");
+        if (parcels.isArray()) {
+            for (JsonNode parcel : parcels) {
+                JsonNode items = parcel.path("items");
+                if (items.isArray()) {
+                    for (JsonNode item : items) {
+                        Long pid = longFieldOrNull(item, "product_id");
+                        if (pid == null) pid = longFieldOrNull(item.path("product"), "id");
+                        if (pid != null) productIds.add(pid);
+                    }
+                }
+            }
+        }
+        JsonNode items = node.path("items");
+        if (items.isArray()) {
+            for (JsonNode item : items) {
+                Long pid = longFieldOrNull(item, "product_id");
+                if (pid == null) pid = longFieldOrNull(item.path("product"), "id");
+                if (pid != null) productIds.add(pid);
+            }
+        }
+        return new CustomerOrder(id, amount, paidAt, productIds);
+    }
+
+    private static Long findFirstNumber(JsonNode node) {
+        if (node == null) return null;
+        if (node.isNumber()) return node.asLong();
+        if (node.isArray()) {
+            for (JsonNode child : node) {
+                Long n = findFirstNumber(child);
+                if (n != null) return n;
+            }
+        }
+        if (node.isObject()) {
+            for (String key : List.of("balance", "amount", "cash", "value")) {
+                if (node.has(key)) {
+                    Long n = findFirstNumber(node.get(key));
+                    if (n != null) return n;
+                }
+            }
+            for (JsonNode child : node) {
+                Long n = findFirstNumber(child);
+                if (n != null) return n;
+            }
+        }
+        return null;
+    }
+
+    private static String extractRedirectUrl(JsonNode node) {
+        if (node == null || node.isNull()) return null;
+        if (node.isObject()) {
+            for (String key : List.of("redirect_url", "redirectUrl", "pay_url", "payment_url", "paymentUrl", "url", "link")) {
+                JsonNode v = node.path(key);
+                if (v.isTextual() && isHttpUrl(v.asText())) return v.asText();
+            }
+            for (JsonNode child : node) {
+                String url = extractRedirectUrl(child);
+                if (url != null) return url;
+            }
+        } else if (node.isArray()) {
+            for (JsonNode child : node) {
+                String url = extractRedirectUrl(child);
+                if (url != null) return url;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isHttpUrl(String value) {
+        return value != null && (value.startsWith("http://") || value.startsWith("https://"));
+    }
+
+    private static String urlEncode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    private static String text(JsonNode node, String field) {
+        if (node == null || !node.isObject()) return "";
+        JsonNode v = node.path(field);
+        return v.isTextual() ? v.asText() : "";
+    }
+
+    private static String textOrNull(JsonNode node, String field) {
+        if (node == null || !node.isObject()) return null;
+        JsonNode v = node.path(field);
+        return v.isTextual() && !v.asText().isBlank() ? v.asText() : null;
+    }
+
+    private static long longField(JsonNode node, String field, long fallback) {
+        Long v = longFieldOrNull(node, field);
+        return v == null ? fallback : v;
+    }
+
+    private static Long longFieldOrNull(JsonNode node, String field) {
+        if (node == null || !node.isObject()) return null;
+        JsonNode v = node.path(field);
+        if (v.isNumber()) return v.asLong();
+        if (v.isTextual() && v.asText().matches("-?\\d+")) {
+            try {
+                return Long.parseLong(v.asText());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static Long firstLong(JsonNode node, String... fields) {
+        for (String field : fields) {
+            Long v = longFieldOrNull(node, field);
+            if (v != null) return v;
+        }
+        return null;
+    }
+
+    private static int intField(JsonNode node, String field, int fallback) {
+        Integer v = intFieldOrNull(node, field);
+        return v == null ? fallback : v;
+    }
+
+    private static Integer intFieldOrNull(JsonNode node, String field) {
+        Long v = longFieldOrNull(node, field);
+        if (v == null) return null;
+        if (v > Integer.MAX_VALUE) return Integer.MAX_VALUE;
+        if (v < Integer.MIN_VALUE) return Integer.MIN_VALUE;
+        return v.intValue();
+    }
+
+    private static Double doubleField(JsonNode node, String field) {
+        if (node == null || !node.isObject()) return null;
+        JsonNode v = node.path(field);
+        if (v.isNumber()) return v.asDouble();
+        if (v.isTextual()) {
+            try {
+                return Double.parseDouble(v.asText());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static Boolean boolField(JsonNode node, String field) {
+        if (node == null || !node.isObject()) return null;
+        JsonNode v = node.path(field);
+        if (v.isBoolean()) return v.asBoolean();
+        if (v.isTextual()) {
+            if (v.asText().equalsIgnoreCase("true")) return true;
+            if (v.asText().equalsIgnoreCase("false")) return false;
+        }
+        return null;
+    }
+
+    private static String trim(String value, int max) {
+        if (value == null) return null;
+        String v = value.strip();
+        return v.length() <= max ? v : v.substring(0, max);
+    }
+}

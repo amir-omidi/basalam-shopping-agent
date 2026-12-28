@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>دستیار خرید هدیه باسلام</title>
+<style>
+  :root {
+    --bg: #f6f4f1;
+    --card: #ffffff;
+    --ink: #1f2328;
+    --muted: #6b7280;
+    --line: #e5e1db;
+    --brand: #e03e2d;
+    --brand-dark: #b92e20;
+    --ok: #18794e;
+    --warn-bg: #fff4d6;
+    --warn-ink: #7a4b00;
+    --mock-bg: #3b1d1a;
+    --mock-ink: #ffd9d3;
+    --radius: 14px;
+    --shadow: 0 2px 10px rgba(31, 35, 40, 0.06);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: Tahoma, "Segoe UI", "Noto Sans Arabic", sans-serif;
+    line-height: 1.8;
+  }
+  .mock-banner {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: var(--mock-bg);
+    color: var(--mock-ink);
+    text-align: center;
+    font-weight: bold;
+    padding: 10px 16px;
+    font-size: 15px;
+    letter-spacing: 0.2px;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 22px 16px 60px; }
+  header h1 { margin: 0 0 4px; font-size: 24px; }
+  header p { margin: 0 0 18px; color: var(--muted); font-size: 14px; }
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 18px;
+    margin-bottom: 16px;
+  }
+  textarea {
+    width: 100%;
+    min-height: 86px;
+    resize: vertical;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px;
+    font: inherit;
+    color: inherit;
+    background: #fff;
+  }
+  textarea:focus { outline: 2px solid rgba(224, 62, 45, 0.35); border-color: var(--brand); }
+  button {
+    font: inherit;
+    border: 0;
+    border-radius: 10px;
+    padding: 10px 18px;
+    cursor: pointer;
+    background: var(--brand);
+    color: #fff;
+    font-weight: bold;
+    transition: background 0.15s ease, opacity 0.15s ease;
+  }
+  button:hover:not(:disabled) { background: var(--brand-dark); }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  button.secondary { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+  button.secondary:hover:not(:disabled) { background: #f3f1ee; }
+  button.ghost { background: transparent; color: var(--brand); padding: 6px 10px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row.end { justify-content: flex-end; }
+  .examples { margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .examples button { font-size: 12px; padding: 4px 10px; background: #f1eeea; color: var(--ink); font-weight: normal; }
+  .examples button:hover { background: #e7e3dd; }
+  .state-badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: #eee9e3;
+    color: #4b5563;
+    font-size: 12px;
+    font-weight: bold;
+  }
+  .state-badge.present, .state-badge.done { background: #dcfce7; color: #166534; }
+  .state-badge.failed { background: #fee2e2; color: #991b1b; }
+  .state-badge.busy { background: var(--warn-bg); color: var(--warn-ink); }
+  .assistant-msg {
+    background: #faf8f5;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin: 12px 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .assistant-msg:empty { display: none; }
+  .error-box {
+    background: #fee2e2;
+    color: #991b1b;
+    border: 1px solid #fecaca;
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin: 10px 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .error-box:empty { display: none; }
+  .notice {
+    background: var(--warn-bg);
+    color: var(--warn-ink);
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin: 10px 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .notice:empty { display: none; }
+  .progress-list {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+    font-size: 13px;
+    color: var(--muted);
+    max-height: 180px;
+    overflow-y: auto;
+  }
+  .progress-list li { padding: 4px 0; border-bottom: 1px dashed #eee9e3; overflow-wrap: anywhere; }
+  .progress-list li:last-child { border-bottom: 0; color: var(--ink); }
+  .spinner {
+    width: 14px; height: 14px;
+    border: 2px solid #e5e1db;
+    border-top-color: var(--brand);
+    border-radius: 50%;
+    display: inline-block;
+    vertical-align: middle;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 14px;
+    margin-top: 12px;
+  }
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+    background: #fff;
+    display: flex;
+    flex-direction: column;
+  }
+  .card .thumb {
+    width: 100%;
+    height: 170px;
+    object-fit: cover;
+    background: #f1eeea;
+    display: block;
+  }
+  .card .body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  .card .title { font-weight: bold; font-size: 14px; overflow-wrap: anywhere; }
+  .card .price { color: var(--brand); font-weight: bold; font-size: 15px; }
+  .card .meta { color: var(--muted); font-size: 12px; }
+  .card .reason {
+    background: #faf8f5;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .card .actions { margin-top: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .card a { color: var(--brand); text-decoration: none; font-size: 13px; }
+  .card a:hover { text-decoration: underline; }
+  .selected-box { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .selected-box img { width: 74px; height: 74px; object-fit: cover; border-radius: 10px; background: #f1eeea; }
+  .invoice-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+  .invoice-table th, .invoice-table td { border-bottom: 1px solid var(--line); padding: 7px 6px; text-align: right; overflow-wrap: anywhere; }
+  .invoice-table th { color: var(--muted); font-weight: normal; }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; margin-top: 8px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .confirm-box {
+    margin-top: 14px;
+    padding: 14px;
+    border: 1px dashed var(--brand);
+    border-radius: 12px;
+    background: #fff9f8;
+  }
+  .confirm-box button { padding: 12px 26px; font-size: 15px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 22px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="mockBanner" class="mock-banner" hidden>حالت نمایشی — خرید واقعی انجام نمی‌شود</div>
+<div class="wrap">
+  <header>
+    <h1>دستیار خرید هدیه باسلام</h1>
+    <p>درخواست خود را فارسی بنویسید؛ دستیار در کاتالوگ باسلام جست‌وجو می‌کند، گزینه‌ها را مقایسه می‌کند و خرید را تا مرحله پرداخت همراهی می‌کند.</p>
+  </header>
+
+  <section class="panel">
+    <form id="requestForm">
+      <label for="requestInput"><strong>چه هدیه‌ای می‌خواهید؟</strong></label>
+      <textarea id="requestInput" maxlength="2000" placeholder="مثلاً: خرید هدیه مادر با ۵۰۰ هزار تومان"></textarea>
+      <div class="examples">
+        نمونه‌ها:
+        <button type="button" class="example" data-text="خرید هدیه مادر با ۵۰۰ هزار تومان">هدیه مادر با ۵۰۰ هزار تومان</button>
+        <button type="button" class="example" data-text="هدیه‌ای برای پدرِ اهل کوه، تا یک میلیون تومان">هدیه پدرِ اهل کوه تا یک میلیون تومان</button>
+        <button type="button" class="example" data-text="کادو زیر ۱۵۰ هزار تومان برای پسر ۱۵ ساله‌ام که مرد عنکبوتی و بتمن دوست دارد">کادو پسر ۱۵ ساله با ۱۵۰ هزار تومان</button>
+      </div>
+      <div class="row end" style="margin-top:12px">
+        <button type="submit" id="submitBtn">جست‌وجو و پیشنهاد</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel" id="statusPanel" hidden>
+    <div class="row" style="justify-content:space-between">
+      <div class="row">
+        <span id="stateBadge" class="state-badge"></span>
+        <span id="busyIndicator" hidden><span class="spinner"></span> در حال پردازش...</span>
+      </div>
+      <span id="budgetInfo" class="muted"></span>
+    </div>
+    <div id="assistantMessage" class="assistant-msg"></div>
+    <div id="errorBox" class="error-box"></div>
+    <ul id="progressList" class="progress-list"></ul>
+  </section>
+
+  <section class="panel" id="clarifyPanel" hidden>
+    <strong>پاسخ شما</strong>
+    <textarea id="replyInput" maxlength="2000" placeholder="پاسخ خود را بنویسید..."></textarea>
+    <div class="row end" style="margin-top:10px">
+      <button type="button" id="replyBtn">ارسال پاسخ</button>
+    </div>
+  </section>
+
+  <section class="panel" id="recommendPanel" hidden>
+    <strong>پیشنهادهای انتخاب‌شده</strong>
+    <div id="cards" class="cards"></div>
+  </section>
+
+  <section class="panel" id="checkoutPanel" hidden>
+    <strong>مرحله خرید</strong>
+    <div id="selectedProduct" class="selected-box" style="margin-top:12px"></div>
+    <p id="checkoutInstructions" class="assistant-msg"></p>
+    <div id="productLinkRow" class="row" hidden></div>
+    <div class="row" style="margin-top:10px">
+      <button type="button" id="refreshCheckoutBtn" class="secondary" hidden>بررسی فاکتورها</button>
+    </div>
+    <div id="checkoutNotice" class="notice"></div>
+    <div id="invoiceBox" hidden>
+      <h3 style="margin:16px 0 4px;font-size:16px">مشخصات فاکتور</h3>
+      <dl id="invoiceKv" class="kv"></dl>
+      <table class="invoice-table">
+        <thead><tr><th>محصول</th><th>تعداد</th><th>قیمت</th></tr></thead>
+        <tbody id="invoiceItems"></tbody>
+      </table>
+      <div id="walletBox" class="notice" style="background:#eef6ff;color:#1e3a5f"></div>
+      <div id="confirmBox" class="confirm-box" hidden>
+        <p id="confirmNote" style="margin:0 0 10px;font-size:13px"></p>
+        <button type="button" id="confirmBtn">تأیید و پرداخت</button>
+      </div>
+    </div>
+    <div id="paymentMessage" class="assistant-msg"></div>
+    <div id="redirectRow" class="row" hidden"></div>
+    <div class="row" style="margin-top:10px">
+      <button type="button" id="verifyBtn" class="secondary" hidden>بررسی وضعیت پرداخت</button>
+    </div>
+  </section>
+
+  <div class="footer">
+    <span id="usageInfo"></span>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const STATE_LABELS = {
+    UNDERSTAND: "درک درخواست",
+    SEARCH_LOOP: "جست‌وجو",
+    PRESENT: "پیشنهادها",
+    SELECTED: "انتخاب‌شده",
+    CHECKOUT: "مرحله خرید",
+    CONFIRM_PAYMENT: "تأیید پرداخت",
+    PAY: "پرداخت",
+    VERIFY: "بررسی پرداخت",
+    DONE: "انجام شد",
+    FAILED: "ناموفق"
+  };
+
+  let sessionId = null;
+  let lastView = null;
+  let pollTimer = null;
+  let renderedRecKey = "";
+  let renderedProgressCount = -1;
+  let actionLock = false;
+
+  const $ = (id) => document.getElementById(id);
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function safeUrl(value) {
+    if (!value || typeof value !== "string") return null;
+    try {
+      const u = new URL(value, window.location.origin);
+      if (u.protocol === "http:" || u.protocol === "https:") return u.href;
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
+  function clear(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  async function api(path, body) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok) {
+      throw new Error((data && data.error) ? data.error : "خطای سرور (" + res.status + ")");
+    }
+    return data;
+  }
+
+  function setActionLock(locked) {
+    actionLock = locked;
+    $("submitBtn").disabled = locked;
+  }
+
+  function showRequestError(message) {
+    const box = $("errorBox");
+    box.textContent = message || "";
+  }
+
+  function schedulePoll(delay) {
+    if (pollTimer) clearTimeout(pollTimer);
+    if (!sessionId) return;
+    pollTimer = setTimeout(poll, delay);
+  }
+
+  async function poll() {
+    if (!sessionId) return;
+    try {
+      const res = await fetch("/api/state?sessionId=" + encodeURIComponent(sessionId), { cache: "no-store" });
+      if (!res.ok) {
+        if (res.status === 404) { sessionId = null; return; }
+        throw new Error("خطا در دریافت وضعیت (" + res.status + ")");
+      }
+      const view = await res.json();
+      lastView = view;
+      render(view);
+      schedulePoll(view.busy ? 500 : 1000);
+    } catch (e) {
+      showRequestError(e.message || "خطای ارتباط با سرور");
+      schedulePoll(1500);
+    }
+  }
+
+  function render(view) {
+    $("statusPanel").hidden = false;
+    $("mockBanner").hidden = !view.mockMode;
+
+    const badge = $("stateBadge");
+    badge.textContent = STATE_LABELS[view.state] || view.state;
+    badge.className = "state-badge" +
+      (view.state === "PRESENT" || view.state === "DONE" ? " present" : "") +
+      (view.state === "FAILED" ? " failed" : "") +
+      (view.busy ? " busy" : "");
+    $("busyIndicator").hidden = !view.busy;
+
+    $("budgetInfo").textContent = view.budgetToman != null
+      ? "بودجه: " + Number(view.budgetToman).toLocaleString("fa-IR") + " تومان"
+      : "";
+
+    $("assistantMessage").textContent = view.assistantMessage || "";
+    $("errorBox").textContent = view.error || "";
+    if (view.error) showRequestError(view.error);
+
+    const progress = Array.isArray(view.progress) ? view.progress : [];
+    if (progress.length !== renderedProgressCount) {
+      renderedProgressCount = progress.length;
+      const list = $("progressList");
+      clear(list);
+      progress.forEach((p) => list.appendChild(el("li", "", p)));
+      list.scrollTop = list.scrollHeight;
+    }
+
+    const usage = view.usage || {};
+    $("usageInfo").textContent = "مصرف توکن مدل: " +
+      Number(usage.totalTokens || 0).toLocaleString("fa-IR") +
+      " (ورودی " + Number(usage.promptTokens || 0).toLocaleString("fa-IR") +
+      " / خروجی " + Number(usage.completionTokens || 0).toLocaleString("fa-IR") + ")";
+
+    // Clarification
+    const clarify = $("clarifyPanel");
+    clarify.hidden = !(view.awaitingUser && !view.busy);
+
+    // Recommendations
+    const recs = Array.isArray(view.recommendations) ? view.recommendations : [];
+    const recKey = view.state + "|" + (view.busy ? "1" : "0") + "|" +
+      recs.map((r) => r.id + ":" + (r.reason || "")).join(",");
+    if (recKey !== renderedRecKey) {
+      renderedRecKey = recKey;
+      renderRecommendations(view, recs);
+    }
+
+    renderCheckout(view);
+  }
+
+  function renderRecommendations(view, recs) {
+    const panel = $("recommendPanel");
+    const cards = $("cards");
+    panel.hidden = recs.length === 0;
+    clear(cards);
+    const canSelect = view.state === "PRESENT" && !view.busy;
+    recs.forEach((rec) => {
+      const card = el("div", "card");
+      const imgUrl = safeUrl(rec.imageUrl);
+      if (imgUrl) {
+        const img = document.createElement("img");
+        img.className = "thumb";
+        img.loading = "lazy";
+        img.referrerPolicy = "no-referrer";
+        img.alt = rec.title || "تصویر محصول";
+        img.src = imgUrl;
+        img.addEventListener("error", () => { img.style.display = "none"; });
+        card.appendChild(img);
+      }
+      const body = el("div", "body");
+      body.appendChild(el("div", "title", rec.title || "بدون عنوان"));
+      body.appendChild(el("div", "price", rec.priceDisplay || "قیمت نامشخص"));
+      let meta = "";
+      if (rec.rating != null) {
+        meta = "امتیاز " + Number(rec.rating).toLocaleString("fa-IR") + " از ۵";
+        if (rec.reviewCount != null) meta += " • " + Number(rec.reviewCount).toLocaleString("fa-IR") + " نظر";
+      }
+      if (rec.vendor) meta += (meta ? " • " : "") + "فروشنده: " + rec.vendor;
+      if (meta) body.appendChild(el("div", "meta", meta));
+      body.appendChild(el("div", "reason", rec.reason || ""));
+
+      const actions = el("div", "actions");
+      const productUrl = safeUrl(rec.productUrl);
+      if (productUrl) {
+        const a = document.createElement("a");
+        a.href = productUrl;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = "مشاهده در باسلام";
+        actions.appendChild(a);
+      }
+      const selectBtn = el("button", "", "انتخاب این محصول");
+      selectBtn.type = "button";
+      selectBtn.disabled = !canSelect || actionLock;
+      selectBtn.addEventListener("click", async () => {
+        if (actionLock) return;
+        setActionLock(true);
+        try {
+          await api("/api/select", { sessionId: sessionId, productId: rec.id });
+          await poll();
+        } catch (e) {
+          showRequestError(e.message || "خطا در انتخاب محصول");
+        } finally {
+          setActionLock(false);
+        }
+      });
+      actions.appendChild(selectBtn);
+      body.appendChild(actions);
+      card.appendChild(body);
+      cards.appendChild(card);
+    });
+  }
+
+  function renderCheckout(view) {
+    const panel = $("checkoutPanel");
+    const checkout = view.checkout || {};
+    const selected = view.selectedProduct;
+    panel.hidden = !selected;
+    if (!selected) return;
+
+    const selBox = $("selectedProduct");
+    clear(selBox);
+    const selImg = safeUrl(selected.imageUrl);
+    if (selImg) {
+      const img = document.createElement("img");
+      img.src = selImg;
+      img.alt = selected.title || "محصول انتخاب‌شده";
+      img.referrerPolicy = "no-referrer";
+      img.addEventListener("error", () => { img.style.display = "none"; });
+      selBox.appendChild(img);
+    }
+    const selInfo = el("div");
+    selInfo.appendChild(el("div", "title", selected.title || ""));
+    selInfo.appendChild(el("div", "price", selected.priceDisplay || ""));
+    selBox.appendChild(selInfo);
+
+    $("checkoutInstructions").textContent = checkout.instructions || checkout.message || "";
+    $("checkoutInstructions").style.display = (checkout.instructions || checkout.message) ? "" : "none";
+
+    const linkRow = $("productLinkRow");
+    clear(linkRow);
+    const productLink = safeUrl(checkout.productLink);
+    linkRow.hidden = !productLink;
+    if (productLink) {
+      const a = document.createElement("a");
+      a.href = productLink;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = "باز کردن صفحه محصول در باسلام";
+      linkRow.appendChild(a);
+    }
+
+    const refreshBtn = $("refreshCheckoutBtn");
+    refreshBtn.hidden = view.state !== "CHECKOUT";
+    refreshBtn.disabled = view.busy || actionLock;
+
+    const notice = $("checkoutNotice");
+    const missing = Array.isArray(view.missingPaymentSettings) ? view.missingPaymentSettings : [];
+    if (!view.mockMode && !view.realPaymentEnabled && view.state !== "DONE") {
+      notice.textContent = "پرداخت واقعی غیرفعال یا ناقص است؛ پرداخت انجام نمی‌شود. تنظیمات لازم: " + missing.join("، ");
+    } else if (view.mockMode) {
+      notice.textContent = "حالت نمایشی فعال است؛ سبد خرید، سفارش و پرداخت شبیه‌سازی می‌شوند و هیچ درخواست نوشتنی به باسلام ارسال نمی‌شود.";
+    } else {
+      notice.textContent = "";
+    }
+
+    const invoice = checkout.invoice;
+    const invoiceBox = $("invoiceBox");
+    invoiceBox.hidden = !invoice;
+    if (invoice) {
+      const kv = $("invoiceKv");
+      clear(kv);
+      const add = (k, v) => {
+        if (v === null || v === undefined || v === "") return;
+        kv.appendChild(el("dt", "", k));
+        kv.appendChild(el("dd", "", v));
+      };
+      add("شناسه فاکتور", String(invoice.id));
+      add("مبلغ نهایی", invoice.amountDisplay || "نامشخص");
+      add("وضعیت", invoice.status || "نامشخص");
+      add("آدرس گیرنده", invoice.recipientAddress || "در دسترس نیست");
+      add("هزینه ارسال", invoice.shippingDisplay || "نامشخص");
+
+      const tbody = $("invoiceItems");
+      clear(tbody);
+      (invoice.items || []).forEach((item) => {
+        const tr = document.createElement("tr");
+        tr.appendChild(el("td", "", item.title || (item.productId != null ? "محصول " + item.productId : "—")));
+        tr.appendChild(el("td", "", item.quantity != null ? Number(item.quantity).toLocaleString("fa-IR") : "—"));
+        tr.appendChild(el("td", "", item.priceDisplay || "نامشخص"));
+        tbody.appendChild(tr);
+      });
+
+      const walletBox = $("walletBox");
+      if (checkout.walletBalanceDisplay) {
+        walletBox.textContent = "موجودی کیف پول: " + checkout.walletBalanceDisplay;
+        walletBox.hidden = false;
+      } else {
+        walletBox.hidden = true;
+      }
+
+      const confirmBox = $("confirmBox");
+      const confirmBtn = $("confirmBtn");
+      const confirmId = checkout.confirmationId;
+      const canConfirm = view.state === "CONFIRM_PAYMENT" && !!confirmId && !view.busy && !actionLock &&
+        (view.mockMode || view.realPaymentEnabled);
+      confirmBox.hidden = !(view.state === "CONFIRM_PAYMENT" && !!confirmId);
+      confirmBtn.disabled = !canConfirm;
+      confirmBtn.dataset.confirmationId = confirmId || "";
+      $("confirmNote").textContent = view.state === "CONFIRM_PAYMENT"
+        ? "با کلیک روی دکمه، تأیید شما به شناسه فاکتور " + invoice.id + " و مبلغ " + (invoice.amountDisplay || "نامشخص") +
+          " گره خورده است. اگر شناسه یا مبلغ تغییر کند، تأیید مجدد لازم است."
+        : "";
+    }
+
+    $("paymentMessage").textContent = checkout.paymentMessage || "";
+    $("paymentMessage").style.display = checkout.paymentMessage ? "" : "none";
+
+    const redirectRow = $("redirectRow");
+    clear(redirectRow);
+    const redirect = safeUrl(checkout.redirectUrl);
+    redirectRow.hidden = !redirect;
+    if (redirect) {
+      const a = document.createElement("a");
+      a.href = redirect;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = "رفتن به درگاه پرداخت";
+      redirectRow.appendChild(a);
+    }
+
+    const verifyBtn = $("verifyBtn");
+    verifyBtn.hidden = view.state !== "VERIFY";
+    verifyBtn.disabled = view.busy || actionLock;
+  }
+
+  $("requestForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = $("requestInput").value.trim();
+    if (!text) {
+      showRequestError("لطفاً درخواست خود را بنویسید.");
+      return;
+    }
+    if (actionLock) return;
+    setActionLock(true);
+    sessionId = null;
+    lastView = null;
+    renderedRecKey = "";
+    renderedProgressCount = -1;
+    $("recommendPanel").hidden = true;
+    $("checkoutPanel").hidden = true;
+    $("clarifyPanel").hidden = true;
+    $("statusPanel").hidden = true;
+    $("errorBox").textContent = "";
+    try {
+      const res = await api("/api/request", { text });
+      sessionId = res.sessionId;
+      renderedProgressCount = -1;
+      schedulePoll(150);
+    } catch (err) {
+      showRequestError(err.message || "خطا در ارسال درخواست");
+    } finally {
+      setActionLock(false);
+    }
+  });
+
+  document.querySelectorAll(".example").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("requestInput").value = btn.dataset.text || "";
+      $("requestInput").focus();
+    });
+  });
+
+  $("replyBtn").addEventListener("click", async () => {
+    const text = $("replyInput").value.trim();
+    if (!text) {
+      showRequestError("لطفاً پاسخ خود را بنویسید.");
+      return;
+    }
+    if (actionLock) return;
+    setActionLock(true);
+    try {
+      await api("/api/reply", { sessionId: sessionId, text });
+      $("replyInput").value = "";
+      $("clarifyPanel").hidden = true;
+      schedulePoll(150);
+    } catch (err) {
+      showRequestError(err.message || "خطا در ارسال پاسخ");
+    } finally {
+      setActionLock(false);
+    }
+  });
+
+  $("refreshCheckoutBtn").addEventListener("click", async () => {
+    if (actionLock) return;
+    setActionLock(true);
+    try {
+      await api("/api/refresh-checkout", { sessionId: sessionId });
+      schedulePoll(150);
+    } catch (err) {
+      showRequestError(err.message || "خطا در بررسی فاکتور");
+    } finally {
+      setActionLock(false);
+    }
+  });
+
+  $("confirmBtn").addEventListener("click", async () => {
+    if (actionLock) return;
+    const confirmationId = $("confirmBtn").dataset.confirmationId || "";
+    if (!confirmationId) return;
+    setActionLock(true);
+    $("confirmBtn").disabled = true;
+    try {
+      await api("/api/confirm", { sessionId: sessionId, confirmationId });
+      schedulePoll(150);
+    } catch (err) {
+      showRequestError(err.message || "خطا در تأیید پرداخت");
+      $("confirmBtn").disabled = false;
+    } finally {
+      setActionLock(false);
+    }
+  });
+
+  $("verifyBtn").addEventListener("click", async () => {
+    if (actionLock) return;
+    setActionLock(true);
+    try {
+      await api("/api/verify", { sessionId: sessionId });
+      schedulePoll(150);
+    } catch (err) {
+      showRequestError(err.message || "خطا در بررسی وضعیت پرداخت");
+    } finally {
+      setActionLock(false);
+    }
+  });
+})();
+</script>
+</body>
+</html>

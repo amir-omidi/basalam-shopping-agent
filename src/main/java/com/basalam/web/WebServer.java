@@ -1,0 +1,381 @@
+package com.basalam.web;
+
+import com.basalam.agent.AgentSession;
+import com.basalam.agent.ShoppingAgent;
+import com.basalam.config.AppConfig;
+import com.basalam.util.Json;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Local web UI served by the JDK built-in HttpServer, bound to 127.0.0.1 only.
+ * All dynamic values are returned as JSON and inserted into the page with textContent
+ * by the browser, so API/LLM/seller text is never interpreted as HTML.
+ */
+public class WebServer {
+    private static final int MAX_BODY_BYTES = 64 * 1024;
+
+    private final ShoppingAgent agent;
+    private final AppConfig config;
+    private final HttpServer server;
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final Map<String, AgentSession> sessions = new ConcurrentHashMap<>();
+    private final String indexHtml;
+
+    public WebServer(ShoppingAgent agent, AppConfig config) {
+        this.agent = agent;
+        this.config = config;
+        String html = loadIndexHtml();
+        if (config.mockMode()) {
+            // The demo banner must be visible from the very first paint, not only after the first state poll.
+            html = html.replace(
+                    "<div id=\"mockBanner\" class=\"mock-banner\" hidden>",
+                    "<div id=\"mockBanner\" class=\"mock-banner\">");
+        }
+        this.indexHtml = html;
+        try {
+            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", config.port), 0);
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot bind local web server to 127.0.0.1:" + config.port, e);
+        }
+        this.server.setExecutor(executor);
+        this.server.createContext("/", this::handle);
+    }
+
+    public void start() {
+        server.start();
+    }
+
+    public void stop() {
+        server.stop(0);
+        executor.shutdownNow();
+    }
+
+    public int port() {
+        return server.getAddress().getPort();
+    }
+
+    public String bindAddress() {
+        return server.getAddress().getAddress().getHostAddress();
+    }
+
+    private void handle(HttpExchange exchange) throws IOException {
+        try {
+            String method = exchange.getRequestMethod();
+            String path = exchange.getRequestURI().getPath();
+            if ("GET".equals(method) && ("/".equals(path) || "/index.html".equals(path))) {
+                sendBytes(exchange, 200, "text/html; charset=utf-8", indexHtml.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            if ("GET".equals(method) && "/api/state".equals(path)) {
+                handleState(exchange);
+                return;
+            }
+            if ("POST".equals(method)) {
+                switch (path) {
+                    case "/api/request" -> handleNewRequest(exchange);
+                    case "/api/reply" -> handleReply(exchange);
+                    case "/api/select" -> handleSelect(exchange);
+                    case "/api/refresh-checkout" -> handleRefreshCheckout(exchange);
+                    case "/api/confirm" -> handleConfirm(exchange);
+                    case "/api/verify" -> handleVerify(exchange);
+                    default -> sendJson(exchange, 404, Map.of("error", "مسیر پیدا نشد."));
+                }
+                return;
+            }
+            sendJson(exchange, 404, Map.of("error", "مسیر پیدا نشد."));
+        } catch (IllegalArgumentException e) {
+            sendJson(exchange, 400, Map.of("error", safeMessage(e)));
+        } catch (Exception e) {
+            sendJson(exchange, 500, Map.of("error", "خطای داخلی سرور: " + safeMessage(e)));
+        }
+    }
+
+    private void handleState(HttpExchange exchange) throws IOException {
+        String sessionId = queryParam(exchange.getRequestURI().getRawQuery(), "sessionId");
+        AgentSession session = sessionId == null ? null : sessions.get(sessionId);
+        if (session == null) {
+            sendJson(exchange, 404, Map.of("error", "نشست پیدا نشد."));
+            return;
+        }
+        sendJson(exchange, 200, agent.view(session));
+    }
+
+    private void handleNewRequest(HttpExchange exchange) throws IOException {
+        JsonNode body = readJsonBody(exchange);
+        String text = textField(body, "text");
+        if (text == null || text.isBlank()) {
+            sendJson(exchange, 400, Map.of("error", "متن درخواست خالی است."));
+            return;
+        }
+        if (text.length() > 2000) {
+            sendJson(exchange, 400, Map.of("error", "متن درخواست بیش از حد طولانی است."));
+            return;
+        }
+        AgentSession session = agent.newSession();
+        sessions.put(session.id, session);
+        // Keep the map bounded; old sessions are not reused for a new request.
+        if (sessions.size() > 50) {
+            sessions.entrySet().stream()
+                    .filter(e -> !e.getValue().busy && System.currentTimeMillis() - e.getValue().updatedAtMs > 30 * 60 * 1000L)
+                    .limit(sessions.size() - 30)
+                    .map(Map.Entry::getKey)
+                    .toList()
+                    .forEach(sessions::remove);
+        }
+        executor.submit(() -> agent.startNewRequest(session, text));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("sessionId", session.id);
+        out.put("state", session.state.name());
+        sendJson(exchange, 200, out);
+    }
+
+    private void handleReply(HttpExchange exchange) throws IOException {
+        JsonNode body = readJsonBody(exchange);
+        AgentSession session = requireSession(body);
+        if (session == null) {
+            sendJson(exchange, 404, Map.of("error", "نشست پیدا نشد."));
+            return;
+        }
+        String text = textField(body, "text");
+        if (text == null || text.isBlank() || text.length() > 2000) {
+            sendJson(exchange, 400, Map.of("error", "پاسخ نامعتبر است."));
+            return;
+        }
+        synchronized (session) {
+            if (!session.awaitingUser) {
+                sendJson(exchange, 409, Map.of("error", "در حال حاضر پرسشی در انتظار پاسخ نیست."));
+                return;
+            }
+            if (session.busy) {
+                sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
+                return;
+            }
+            session.busy = true;
+        }
+        executor.submit(() -> {
+            try {
+                agent.handleUserReply(session, text);
+            } finally {
+                session.busy = false;
+                session.touch();
+            }
+        });
+        sendJson(exchange, 200, Map.of("ok", true));
+    }
+
+    private void handleSelect(HttpExchange exchange) throws IOException {
+        JsonNode body = readJsonBody(exchange);
+        AgentSession session = requireSession(body);
+        if (session == null) {
+            sendJson(exchange, 404, Map.of("error", "نشست پیدا نشد."));
+            return;
+        }
+        JsonNode pidNode = body == null ? null : body.get("productId");
+        if (pidNode == null || !pidNode.isIntegralNumber() || pidNode.asLong() <= 0) {
+            sendJson(exchange, 400, Map.of("error", "شناسه محصول نامعتبر است."));
+            return;
+        }
+        synchronized (session) {
+            if (session.busy) {
+                sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
+                return;
+            }
+            try {
+                agent.selectProduct(session, pidNode.asLong());
+            } catch (IllegalStateException | IllegalArgumentException e) {
+                sendJson(exchange, 409, Map.of("error", safeMessage(e)));
+                return;
+            }
+        }
+        sendJson(exchange, 200, agent.view(session));
+    }
+
+    private void handleRefreshCheckout(HttpExchange exchange) throws IOException {
+        JsonNode body = readJsonBody(exchange);
+        AgentSession session = requireSession(body);
+        if (session == null) {
+            sendJson(exchange, 404, Map.of("error", "نشست پیدا نشد."));
+            return;
+        }
+        if (!beginBusy(session)) {
+            sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
+            return;
+        }
+        executor.submit(() -> {
+            try {
+                agent.refreshCheckout(session);
+            } catch (RuntimeException e) {
+                session.checkoutMessage = "خطا در بررسی فاکتور: " + safeMessage(e);
+                session.addProgress(session.checkoutMessage);
+            } finally {
+                endBusy(session);
+            }
+        });
+        sendJson(exchange, 200, Map.of("ok", true));
+    }
+
+    private void handleConfirm(HttpExchange exchange) throws IOException {
+        JsonNode body = readJsonBody(exchange);
+        AgentSession session = requireSession(body);
+        if (session == null) {
+            sendJson(exchange, 404, Map.of("error", "نشست پیدا نشد."));
+            return;
+        }
+        String confirmationId = textField(body, "confirmationId");
+        if (confirmationId == null || confirmationId.isBlank() || confirmationId.length() > 200) {
+            sendJson(exchange, 400, Map.of("error", "تأییدیه نامعتبر است."));
+            return;
+        }
+        if (!beginBusy(session)) {
+            sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
+            return;
+        }
+        executor.submit(() -> {
+            try {
+                agent.confirmPayment(session, confirmationId);
+            } catch (RuntimeException e) {
+                session.paymentMessage = "خطا در پرداخت: " + safeMessage(e);
+                session.addProgress(session.paymentMessage);
+            } finally {
+                endBusy(session);
+            }
+        });
+        sendJson(exchange, 200, Map.of("ok", true));
+    }
+
+    private void handleVerify(HttpExchange exchange) throws IOException {
+        JsonNode body = readJsonBody(exchange);
+        AgentSession session = requireSession(body);
+        if (session == null) {
+            sendJson(exchange, 404, Map.of("error", "نشست پیدا نشد."));
+            return;
+        }
+        if (!beginBusy(session)) {
+            sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
+            return;
+        }
+        executor.submit(() -> {
+            try {
+                agent.verifyPayment(session);
+            } catch (RuntimeException e) {
+                session.paymentMessage = "خطا در بررسی وضعیت پرداخت: " + safeMessage(e);
+                session.addProgress(session.paymentMessage);
+            } finally {
+                endBusy(session);
+            }
+        });
+        sendJson(exchange, 200, Map.of("ok", true));
+    }
+
+    private static boolean beginBusy(AgentSession session) {
+        synchronized (session) {
+            if (session.busy) {
+                return false;
+            }
+            session.busy = true;
+            return true;
+        }
+    }
+
+    private static void endBusy(AgentSession session) {
+        synchronized (session) {
+            session.busy = false;
+            session.touch();
+        }
+    }
+
+    private AgentSession requireSession(JsonNode body) {
+        String sessionId = textField(body, "sessionId");
+        if (sessionId == null || sessionId.isBlank()) {
+            return null;
+        }
+        return sessions.get(sessionId);
+    }
+
+    private static JsonNode readJsonBody(HttpExchange exchange) throws IOException {
+        try (InputStream in = exchange.getRequestBody()) {
+            byte[] bytes = in.readNBytes(MAX_BODY_BYTES + 1);
+            if (bytes.length > MAX_BODY_BYTES) {
+                throw new IllegalArgumentException("بدنه درخواست بیش از حد بزرگ است.");
+            }
+            String raw = new String(bytes, StandardCharsets.UTF_8);
+            if (raw.isBlank()) {
+                return Json.MAPPER.createObjectNode();
+            }
+            JsonNode node = Json.MAPPER.readTree(raw);
+            if (node == null || !node.isObject()) {
+                throw new IllegalArgumentException("بدنه درخواست باید JSON object باشد.");
+            }
+            return node;
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("JSON نامعتبر است.");
+        }
+    }
+
+    private static String textField(JsonNode body, String field) {
+        if (body == null) return null;
+        JsonNode v = body.get(field);
+        return v != null && v.isTextual() ? v.asText() : null;
+    }
+
+    private static String queryParam(String rawQuery, String name) {
+        if (rawQuery == null || rawQuery.isBlank()) return null;
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            String key = eq < 0 ? pair : pair.substring(0, eq);
+            if (URLDecoder.decode(key, StandardCharsets.UTF_8).equals(name)) {
+                String value = eq < 0 ? "" : pair.substring(eq + 1);
+                return URLDecoder.decode(value, StandardCharsets.UTF_8);
+            }
+        }
+        return null;
+    }
+
+    private static void sendJson(HttpExchange exchange, int status, Object value) throws IOException {
+        sendBytes(exchange, status, "application/json; charset=utf-8", Json.write(value).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void sendBytes(HttpExchange exchange, int status, String contentType, byte[] bytes) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", contentType);
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.getResponseHeaders().set("Content-Security-Policy",
+                "default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+
+    private static String loadIndexHtml() {
+        try (InputStream in = WebServer.class.getResourceAsStream("/web/index.html")) {
+            if (in == null) {
+                throw new IllegalStateException("Missing /web/index.html resource");
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot load index.html", e);
+        }
+    }
+
+    private static String safeMessage(Throwable e) {
+        String m = e.getMessage();
+        return m == null || m.isBlank() ? e.getClass().getSimpleName() : m;
+    }
+}

@@ -1,0 +1,17 @@
+{
+  "data": [
+    {
+      "id": 5001,
+      "amount": 275000,
+      "paid_at": "2026-12-29T10:00:00Z",
+      "parcels": [
+        {
+          "shipping_cost": 25000,
+          "items": [{"product_id": 101}]
+        }
+      ]
+    }
+  ],
+  "next_cursor": null,
+  "per_page": 20
+}

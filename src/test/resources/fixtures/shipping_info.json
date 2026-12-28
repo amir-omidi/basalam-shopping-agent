@@ -1,0 +1,6 @@
+{
+  "product_id": 101,
+  "vendor_id": 10,
+  "shipping_zones": [{"id": 1, "title": "تهران"}],
+  "free_shipping_zones": [{"id": 2, "title": "تهران", "threshold": 500000}]
+}
