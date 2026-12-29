@@ -4,11 +4,13 @@ public interface LlmClient {
     LlmResponse chat(LlmRequest request);
 
     /**
-     * Deadline-aware variant. Callers pass the remaining request budget; clients that
-     * support transport timeouts should clamp them to this value. The default keeps
-     * provider/fake compatibility.
+     * Deadline-aware chat call. {@code timeoutMs} is the remaining request budget in
+     * milliseconds. Implementations must treat this as a hard upper bound for transport
+     * waits (for example by clamping their HTTP request timeout), must not retry past it,
+     * and must propagate interruption as an {@link LlmException} with code
+     * {@code "interrupted"} (or preserve the interrupt status) when the caller cancels.
+     * The method is intentionally required so no provider silently falls back to an
+     * unbounded wait.
      */
-    default LlmResponse chat(LlmRequest request, long timeoutMs) {
-        return chat(request);
-    }
+    LlmResponse chat(LlmRequest request, long timeoutMs);
 }

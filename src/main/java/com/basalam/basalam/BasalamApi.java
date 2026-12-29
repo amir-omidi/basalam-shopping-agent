@@ -1,5 +1,6 @@
 package com.basalam.basalam;
 
+import com.basalam.util.CancellationToken;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.Map;
@@ -11,11 +12,28 @@ public interface BasalamApi {
      */
     java.util.List<com.basalam.model.Product> searchProducts(String query, int rows, int start);
 
+    default java.util.List<com.basalam.model.Product> searchProducts(
+            String query, int rows, int start, CancellationToken cancellation) {
+        return searchProducts(query, rows, start);
+    }
+
     com.basalam.model.Product getProductDetails(long productId);
+
+    default com.basalam.model.Product getProductDetails(long productId, CancellationToken cancellation) {
+        return getProductDetails(productId);
+    }
 
     java.util.List<com.basalam.model.Category> listCategories();
 
+    default java.util.List<com.basalam.model.Category> listCategories(CancellationToken cancellation) {
+        return listCategories();
+    }
+
     com.basalam.model.ShippingInfo getShippingInfo(long productId);
+
+    default com.basalam.model.ShippingInfo getShippingInfo(long productId, CancellationToken cancellation) {
+        return getShippingInfo(productId);
+    }
 
     com.basalam.model.UserProfile getMe();
 

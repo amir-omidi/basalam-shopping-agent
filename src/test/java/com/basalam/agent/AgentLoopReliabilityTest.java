@@ -590,22 +590,24 @@ class AgentLoopReliabilityTest {
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch returned = new CountDownLatch(1);
         AtomicBoolean firstCall = new AtomicBoolean(true);
+        AtomicBoolean firstInterrupted = new AtomicBoolean(false);
         FakeBasalamApi api = new FakeBasalamApi() {
             @Override
             public List<Product> searchProducts(String query, int rows, int start) {
                 boolean block = firstCall.compareAndSet(true, false);
-                if (block) {
-                    entered.countDown();
-                    try {
-                        if (!release.await(5, TimeUnit.SECONDS)) {
-                            throw new BasalamException(BasalamException.Kind.TIMEOUT, "release timeout");
-                        }
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new BasalamException(BasalamException.Kind.TIMEOUT, "interrupted secret");
-                    }
-                }
                 try {
+                    if (block) {
+                        entered.countDown();
+                        try {
+                            if (!release.await(5, TimeUnit.SECONDS)) {
+                                throw new BasalamException(BasalamException.Kind.TIMEOUT, "release timeout");
+                            }
+                        } catch (InterruptedException e) {
+                            firstInterrupted.set(true);
+                            Thread.currentThread().interrupt();
+                            throw new BasalamException(BasalamException.Kind.TIMEOUT, "interrupted secret");
+                        }
+                    }
                     return super.searchProducts(query, rows, start);
                 } finally {
                     if (block) returned.countDown();
@@ -646,6 +648,7 @@ class AgentLoopReliabilityTest {
 
                 release.countDown();
                 assertTrue(returned.await(3, TimeUnit.SECONDS));
+                assertTrue(firstInterrupted.get(), "underlying tool task should be interrupted at the hard deadline");
                 assertEquals(AgentState.PRESENT, first.state);
                 assertTrue(first.candidates.isEmpty());
                 assertTrue(first.seenProductIds.isEmpty());

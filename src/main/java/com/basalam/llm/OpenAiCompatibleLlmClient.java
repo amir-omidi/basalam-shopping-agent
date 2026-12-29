@@ -68,6 +68,12 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         if (config.llmBaseUrl.isBlank() || config.llmApiKey.isBlank() || config.llmModel.isBlank()) {
             throw new LlmException("LLM is not configured");
         }
+        if (timeoutMs <= 0) {
+            throw new LlmException(0, "timeout", providerName + " request timed out", null);
+        }
+        if (Thread.currentThread().isInterrupted()) {
+            throw new LlmException(0, "interrupted", providerName + " request interrupted", null);
+        }
         long effectiveTimeoutMs = Math.max(1, Math.min(config.llmTimeoutMs, timeoutMs));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", config.llmModel);

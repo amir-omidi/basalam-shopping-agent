@@ -11,6 +11,7 @@ import com.basalam.model.ProductVariant;
 import com.basalam.model.ShippingInfo;
 import com.basalam.model.UserProfile;
 import com.basalam.model.WalletBalance;
+import com.basalam.util.CancellationToken;
 import com.basalam.util.Json;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -29,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 public class HttpBasalamApi implements BasalamApi {
     private static final Set<String> CONTAINER_FIELDS = Set.of(
@@ -50,6 +52,12 @@ public class HttpBasalamApi implements BasalamApi {
 
     @Override
     public List<Product> searchProducts(String query, int rows, int start) {
+        return searchProducts(query, rows, start, CancellationToken.none());
+    }
+
+    @Override
+    public List<Product> searchProducts(String query, int rows, int start, CancellationToken cancellation) {
+        CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
         String q = validateSearchQuery(query);
         validateSearchRows(rows);
         validateSearchStart(start);
@@ -57,7 +65,7 @@ public class HttpBasalamApi implements BasalamApi {
         body.put("q", q);
         body.put("rows", rows);
         body.put("start", start);
-        String raw = send("POST", "/v1/products/search", null, Json.write(body), true);
+        String raw = send("POST", "/v1/products/search", null, Json.write(body), true, token);
         JsonNode root = parseStrict(raw);
         ParsedSearch parsed = parseSearchResponse(root);
         if (!parsed.products().isEmpty()) {
@@ -71,7 +79,7 @@ public class HttpBasalamApi implements BasalamApi {
         String queryString = "product_title=" + urlEncode(q)
                 + "&per_page=" + rows
                 + "&sort=id:desc";
-        String fallbackRaw = send("GET", "/v2/products", queryString, null, true);
+        String fallbackRaw = send("GET", "/v2/products", queryString, null, true, token);
         JsonNode fallbackRoot = parseStrict(fallbackRaw);
         return parseCursorProductList(fallbackRoot);
     }
@@ -104,7 +112,13 @@ public class HttpBasalamApi implements BasalamApi {
 
     @Override
     public Product getProductDetails(long productId) {
-        String raw = send("GET", "/v1/products/" + productId, null, null, true);
+        return getProductDetails(productId, CancellationToken.none());
+    }
+
+    @Override
+    public Product getProductDetails(long productId, CancellationToken cancellation) {
+        CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
+        String raw = send("GET", "/v1/products/" + productId, null, null, true, token);
         JsonNode node = parse(raw);
         Product parsed = parseProduct(node, ProductSource.DETAIL);
         if (parsed == null) {
@@ -115,7 +129,13 @@ public class HttpBasalamApi implements BasalamApi {
 
     @Override
     public List<Category> listCategories() {
-        String raw = send("GET", "/v1/categories", null, null, true);
+        return listCategories(CancellationToken.none());
+    }
+
+    @Override
+    public List<Category> listCategories(CancellationToken cancellation) {
+        CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
+        String raw = send("GET", "/v1/categories", null, null, true, token);
         JsonNode root = parse(raw);
         JsonNode data = root.isArray() ? root : root.path("data");
         List<Category> out = new ArrayList<>();
@@ -130,7 +150,13 @@ public class HttpBasalamApi implements BasalamApi {
 
     @Override
     public ShippingInfo getShippingInfo(long productId) {
-        String raw = send("GET", "/v1/shipping/profile-products/" + productId + "/shipping-info", null, null, true);
+        return getShippingInfo(productId, CancellationToken.none());
+    }
+
+    @Override
+    public ShippingInfo getShippingInfo(long productId, CancellationToken cancellation) {
+        CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
+        String raw = send("GET", "/v1/shipping/profile-products/" + productId + "/shipping-info", null, null, true, token);
         JsonNode root = parse(raw);
         List<ShippingInfo.Zone> zones = new ArrayList<>();
         for (JsonNode z : root.path("shipping_zones")) {
@@ -239,10 +265,21 @@ public class HttpBasalamApi implements BasalamApi {
     }
 
     private String send(String method, String path, String query, String jsonBody, boolean safeRead) {
-        return send(method, path, query, jsonBody, safeRead, Map.of());
+        return send(method, path, query, jsonBody, safeRead, Map.of(), CancellationToken.none());
+    }
+
+    private String send(String method, String path, String query, String jsonBody, boolean safeRead,
+                        CancellationToken cancellation) {
+        return send(method, path, query, jsonBody, safeRead, Map.of(), cancellation);
     }
 
     private String send(String method, String path, String query, String jsonBody, boolean safeRead, Map<String, String> extraHeaders) {
+        return send(method, path, query, jsonBody, safeRead, extraHeaders, CancellationToken.none());
+    }
+
+    private String send(String method, String path, String query, String jsonBody, boolean safeRead,
+                        Map<String, String> extraHeaders, CancellationToken cancellation) {
+        CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
         if (!AllowList.isAllowed(method, path)) {
             throw new BasalamException(BasalamException.Kind.NOT_ALLOWED, "Endpoint is not allow-listed: " + method + " " + path);
         }
@@ -250,9 +287,20 @@ public class HttpBasalamApi implements BasalamApi {
         int attempts = safeRead ? Math.max(1, config.httpMaxRetries + 1) : 1;
         BasalamException last = null;
         for (int attempt = 0; attempt < attempts; attempt++) {
+            if (token.isCancelled() || Thread.currentThread().isInterrupted()) {
+                throw cancelledRequest(method, path);
+            }
+            long remainingBudgetMs = token.remainingMs();
+            long attemptTimeoutMs = config.httpRequestTimeoutMs;
+            if (remainingBudgetMs != Long.MAX_VALUE) {
+                attemptTimeoutMs = Math.min(attemptTimeoutMs, remainingBudgetMs);
+            }
+            if (attemptTimeoutMs <= 0) {
+                throw cancelledRequest(method, path);
+            }
             try {
                 HttpRequest.Builder rb = HttpRequest.newBuilder(uri)
-                        .timeout(Duration.ofMillis(config.httpRequestTimeoutMs))
+                        .timeout(Duration.ofMillis(Math.max(1L, attemptTimeoutMs)))
                         .header("Accept", "application/json")
                         .header("User-Agent", "basalam-shopping-agent/1.0");
                 if (!config.basalamToken.isBlank()) {
@@ -272,6 +320,9 @@ public class HttpBasalamApi implements BasalamApi {
                     rb.method(method, HttpRequest.BodyPublishers.noBody());
                 }
                 HttpResponse<String> response = http.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if (token.isCancelled() || Thread.currentThread().isInterrupted()) {
+                    throw cancelledRequest(method, path);
+                }
                 int status = response.statusCode();
                 if (status >= 200 && status < 300) {
                     return response.body() == null ? "" : response.body();
@@ -290,13 +341,29 @@ public class HttpBasalamApi implements BasalamApi {
                 last = new BasalamException(BasalamException.Kind.NETWORK, "Basalam network error: " + method + " " + path, e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new BasalamException(BasalamException.Kind.NETWORK, "Interrupted", e);
+                throw cancelledRequest(method, path);
             }
             if (attempt + 1 < attempts) {
-                sleepBackoff(attempt);
+                if (token.isCancelled()) {
+                    throw cancelledRequest(method, path);
+                }
+                if (!sleepBackoff(attempt, token)) {
+                    throw cancelledRequest(method, path);
+                }
+                if (token.isCancelled()) {
+                    throw cancelledRequest(method, path);
+                }
             }
         }
+        if (token.isCancelled()) {
+            throw cancelledRequest(method, path);
+        }
         throw last == null ? new BasalamException(BasalamException.Kind.NETWORK, "Basalam request failed") : last;
+    }
+
+    private static BasalamException cancelledRequest(String method, String path) {
+        return new BasalamException(BasalamException.Kind.TIMEOUT,
+                "Basalam request cancelled or deadline reached: " + method + " " + path);
     }
 
     private void requireAccessToken(String operation) {
@@ -311,11 +378,28 @@ public class HttpBasalamApi implements BasalamApi {
         }
     }
 
-    private static void sleepBackoff(int attempt) {
+    private static boolean sleepBackoff(int attempt, CancellationToken token) {
+        long waitMs = 150L * (1L << Math.min(attempt, 4));
+        long budget = token.remainingMs();
+        if (budget != Long.MAX_VALUE) {
+            waitMs = Math.min(waitMs, budget);
+        }
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, waitMs));
         try {
-            Thread.sleep(150L * (1L << Math.min(attempt, 4)));
+            while (true) {
+                if (token.isCancelled()) {
+                    return false;
+                }
+                long remainingNanos = deadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0) {
+                    return !token.isCancelled();
+                }
+                long sleepMs = Math.max(1L, Math.min(50L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
+                Thread.sleep(sleepMs);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return false;
         }
     }
 

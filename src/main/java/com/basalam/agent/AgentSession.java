@@ -25,7 +25,7 @@ import java.util.concurrent.CompletableFuture;
  */
 public class AgentSession {
     public final String id = UUID.randomUUID().toString();
-    public AgentState state = AgentState.UNDERSTAND;
+    public volatile AgentState state = AgentState.UNDERSTAND;
     public final List<LlmMessage> history = new ArrayList<>();
     public final List<String> progress = new ArrayList<>();
     public final Map<Long, Product> candidates = new LinkedHashMap<>();
@@ -42,33 +42,37 @@ public class AgentSession {
     final Map<Long, CompletableFuture<Product>> detailPending = new LinkedHashMap<>();
     int detailFetchAttempts;
 
-    public String originalRequest;
-    public Long budgetToman;
-    public boolean awaitingUser;
-    public String pendingQuestionId;
-    public String pendingQuestion;
-    public int askUserCount;
-    public int searchRounds;
-    public Deadline deadline;
-    public String assistantMessage;
-    public String error;
-    public boolean busy;
-    public LlmUsage usage = LlmUsage.zero();
+    public volatile String originalRequest;
+    public volatile Long budgetToman;
+    public volatile boolean awaitingUser;
+    public volatile String pendingQuestionId;
+    public volatile String pendingQuestion;
+    public volatile int askUserCount;
+    public volatile int searchRounds;
+    public volatile Deadline deadline;
+    public volatile String assistantMessage;
+    public volatile String error;
+    public volatile boolean busy;
+    public volatile LlmUsage usage = LlmUsage.zero();
+    // Identity of the active operation claim; package-private lifecycle bookkeeping.
+    Object activeOperation;
+    long runGeneration;
 
-    public Product selectedProduct;
-    public CheckoutStart checkoutStart;
-    public Invoice currentInvoice;
-    public WalletBalance walletBalance;
-    public PaymentService.PendingConfirmation pendingConfirmation;
-    public PaymentService.PaymentOutcome paymentOutcome;
-    public String checkoutMessage;
-    public String paymentMessage;
-    public String redirectUrl;
-    public boolean paymentStarted;
-    public boolean paymentCompleted;
-    public long updatedAtMs = System.currentTimeMillis();
+    public volatile Product selectedProduct;
+    public volatile CheckoutStart checkoutStart;
+    public volatile Invoice currentInvoice;
+    public volatile WalletBalance walletBalance;
+    public volatile PaymentService.PendingConfirmation pendingConfirmation;
+    public volatile PaymentService.PaymentOutcome paymentOutcome;
+    public volatile String checkoutMessage;
+    public volatile String paymentMessage;
+    public volatile String redirectUrl;
+    public volatile boolean paymentStarted;
+    public volatile boolean paymentCompleted;
+    public volatile long updatedAtMs = System.currentTimeMillis();
 
     public synchronized void resetForNewRequest() {
+        runGeneration++;
         state = AgentState.UNDERSTAND;
         history.clear();
         progress.clear();
@@ -95,7 +99,8 @@ public class AgentSession {
         deadline = null;
         assistantMessage = null;
         error = null;
-        busy = false;
+        // busy/activeOperation are owned by the operation claim lifecycle; reset must not
+        // clear the claim of the request that is starting.
         usage = LlmUsage.zero();
         selectedProduct = null;
         checkoutStart = null;

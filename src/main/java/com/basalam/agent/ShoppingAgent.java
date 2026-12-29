@@ -18,6 +18,7 @@ import com.basalam.model.Product;
 import com.basalam.model.ShippingInfo;
 import com.basalam.model.WalletBalance;
 import com.basalam.util.BudgetParser;
+import com.basalam.util.CancellationToken;
 import com.basalam.util.ErrorSanitizer;
 import com.basalam.util.Json;
 
@@ -79,9 +80,16 @@ public class ShoppingAgent implements AutoCloseable {
     }
 
     public void startNewRequest(AgentSession session, String userText) {
-        synchronized (session) {
-            session.busy = true;
-            try {
+        OperationClaim claim = claimRequired(session);
+        startNewRequest(session, userText, claim);
+    }
+
+    public void startNewRequest(AgentSession session, String userText, OperationClaim claim) {
+        try {
+            synchronized (session) {
+                if (!isClaimActive(session, claim)) {
+                    throw new IllegalStateException("عملیات نشست دیگر فعال نیست.");
+                }
                 session.resetForNewRequest();
                 session.originalRequest = userText == null ? "" : userText.strip();
                 OptionalLong budget = BudgetParser.parseToman(session.originalRequest);
@@ -93,35 +101,51 @@ public class ShoppingAgent implements AutoCloseable {
                     session.addProgress("بودجه استخراج‌شده توسط کد: " + session.budgetToman + " تومان");
                 }
                 session.transitionTo(AgentState.SEARCH_LOOP);
+            }
+            try {
                 runSearchLoop(session);
             } catch (RuntimeException e) {
                 fail(session, ErrorSanitizer.unexpectedRequestFailure());
-            } finally {
-                session.busy = false;
-                session.touch();
             }
+        } catch (RuntimeException e) {
+            if (isClaimActive(session, claim)) {
+                fail(session, ErrorSanitizer.unexpectedRequestFailure());
+            } else {
+                throw e;
+            }
+        } finally {
+            releaseOperation(claim);
         }
     }
 
     public void handleUserReply(AgentSession session, String replyText) {
+        OperationClaim claim;
         synchronized (session) {
-            if (!session.awaitingUser
-                    || session.state != AgentState.UNDERSTAND
-                    || session.pendingQuestionId == null
-                    || session.pendingQuestionId.isBlank()) {
-                throw new IllegalStateException("در حال حاضر پرسشی در انتظار پاسخ نیست.");
+            validateReplyState(session);
+            if (session.busy) {
+                throw new IllegalStateException("درخواست قبلی هنوز در حال پردازش است.");
             }
-            if (deadlineExpired(session)) {
-                throw new IllegalStateException("مهلت پاسخ به این پرسش تمام شده است.");
+            claim = tryClaimOperation(session);
+            if (claim == null) {
+                throw new IllegalStateException("درخواست قبلی هنوز در حال پردازش است.");
             }
-            String reply = replyText == null ? "" : replyText.strip();
-            if (reply.isEmpty()) {
-                throw new IllegalArgumentException("پاسخ نامعتبر است.");
-            }
-            session.busy = true;
-            try {
-                session.history.add(LlmMessage.user(reply));
+        }
+        handleUserReply(session, replyText, claim);
+    }
+
+    public void handleUserReply(AgentSession session, String replyText, OperationClaim claim) {
+        try {
+            synchronized (session) {
+                if (!isClaimActive(session, claim)) {
+                    throw new IllegalStateException("عملیات نشست دیگر فعال نیست.");
+                }
+                validateReplyState(session);
+                String reply = replyText == null ? "" : replyText.strip();
+                if (reply.isEmpty()) {
+                    throw new IllegalArgumentException("پاسخ نامعتبر است.");
+                }
                 OptionalLong budget = BudgetParser.parseToman(reply);
+                session.history.add(LlmMessage.user(reply));
                 if (budget.isPresent()) {
                     session.budgetToman = budget.getAsLong();
                     session.addProgress("بودجه به‌روزرسانی شد: " + session.budgetToman + " تومان");
@@ -133,17 +157,40 @@ public class ShoppingAgent implements AutoCloseable {
                     session.deadline.resume();
                 }
                 session.addProgress("پاسخ شما دریافت شد؛ ادامه جست‌وجو...");
+            }
+            try {
                 runSearchLoop(session);
             } catch (RuntimeException e) {
                 fail(session, ErrorSanitizer.unexpectedReplyFailure());
-            } finally {
-                session.busy = false;
-                session.touch();
             }
+        } finally {
+            releaseOperation(claim);
+        }
+    }
+
+    private static void validateReplyState(AgentSession session) {
+        if (!session.awaitingUser
+                || session.state != AgentState.UNDERSTAND
+                || session.pendingQuestionId == null
+                || session.pendingQuestionId.isBlank()) {
+            throw new IllegalStateException("در حال حاضر پرسشی در انتظار پاسخ نیست.");
+        }
+        if (deadlineExpired(session)) {
+            throw new IllegalStateException("مهلت پاسخ به این پرسش تمام شده است.");
         }
     }
 
     public void selectProduct(AgentSession session, long productId) {
+        OperationClaim claim = claimRequired(session);
+        try {
+            selectProductInternal(session, productId);
+        } finally {
+            releaseOperation(claim);
+        }
+    }
+
+    private void selectProductInternal(AgentSession session, long productId) {
+        Product product;
         synchronized (session) {
             if (session.state != AgentState.PRESENT) {
                 throw new IllegalStateException("محصول فقط در مرحله نمایش پیشنهادها قابل انتخاب است.");
@@ -152,27 +199,62 @@ public class ShoppingAgent implements AutoCloseable {
             if (!recommended) {
                 throw new IllegalArgumentException("این محصول در فهرست پیشنهادها نیست.");
             }
-            Product product = session.candidates.get(productId);
+            product = session.candidates.get(productId);
             if (product == null) {
                 throw new IllegalArgumentException("اطلاعات محصول انتخاب‌شده موجود نیست.");
+            }
+        }
+        CheckoutStart start;
+        try {
+            start = gateway.beginCheckout(product);
+        } catch (RuntimeException e) {
+            String message = e instanceof CheckoutException
+                    ? sanitizeCheckoutMessage(e.getMessage())
+                    : ErrorSanitizer.unexpectedCheckoutFailure();
+            synchronized (session) {
+                session.addProgress("انتخاب محصول ناموفق بود: " + message);
+            }
+            // Failure-atomic: leave the session in PRESENT with no partial selection.
+            throw new IllegalStateException(message);
+        }
+        synchronized (session) {
+            if (session.state != AgentState.PRESENT) {
+                throw new IllegalStateException("محصول فقط در مرحله نمایش پیشنهادها قابل انتخاب است.");
             }
             session.selectedProduct = product;
             session.transitionTo(AgentState.SELECTED);
             session.addProgress("محصول انتخاب شد: " + product.title());
-            CheckoutStart start = gateway.beginCheckout(product);
             session.checkoutStart = start;
             session.checkoutMessage = start.instructions();
             session.transitionTo(AgentState.CHECKOUT);
             session.addProgress(gateway.isMock()
                     ? "حالت نمایشی: سفارش و فاکتور شبیه‌سازی می‌شوند."
                     : "لطفاً محصول را در باسلام به سبد اضافه کنید و سفارش را بدون پرداخت ثبت کنید.");
-            if (gateway.isMock()) {
-                refreshCheckout(session);
-            }
+        }
+        if (gateway.isMock()) {
+            refreshCheckoutInternal(session);
         }
     }
 
     public void refreshCheckout(AgentSession session) {
+        OperationClaim claim = claimRequired(session);
+        try {
+            refreshCheckoutInternal(session);
+        } finally {
+            releaseOperation(claim);
+        }
+    }
+
+    public void refreshCheckout(AgentSession session, OperationClaim claim) {
+        try {
+            refreshCheckoutInternal(session);
+        } finally {
+            releaseOperation(claim);
+        }
+    }
+
+    private void refreshCheckoutInternal(AgentSession session) {
+        Product product;
         synchronized (session) {
             if (session.selectedProduct == null) {
                 throw new IllegalStateException("ابتدا یک محصول انتخاب کنید.");
@@ -180,13 +262,16 @@ public class ShoppingAgent implements AutoCloseable {
             if (session.state != AgentState.CHECKOUT && session.state != AgentState.CONFIRM_PAYMENT) {
                 throw new IllegalStateException("بررسی فاکتور در این مرحله ممکن نیست.");
             }
+            product = session.selectedProduct;
             session.addProgress("در حال خواندن فاکتور پرداخت‌نشده و موجودی کیف پول...");
-            try {
-                Invoice invoice = gateway.loadInvoiceForProduct(session.selectedProduct);
-                WalletBalance balance = gateway.loadWalletBalance();
+        }
+        try {
+            Invoice invoice = gateway.loadInvoiceForProduct(product);
+            WalletBalance balance = gateway.loadWalletBalance();
+            synchronized (session) {
                 session.currentInvoice = invoice;
                 session.walletBalance = balance;
-                session.pendingConfirmation = paymentService.prepareConfirmation(session.id, session.selectedProduct, invoice);
+                session.pendingConfirmation = paymentService.prepareConfirmation(session.id, product, invoice);
                 session.paymentOutcome = null;
                 session.paymentMessage = null;
                 session.redirectUrl = null;
@@ -199,9 +284,13 @@ public class ShoppingAgent implements AutoCloseable {
                     session.addProgress("توجه: پرداخت واقعی غیرفعال یا ناقص است: " +
                             String.join("، ", config.missingRealPaymentSettings()));
                 }
-            } catch (CheckoutException e) {
+            }
+        } catch (CheckoutException e) {
+            synchronized (session) {
                 handleCheckoutFailure(session, sanitizeCheckoutMessage(e.getMessage()));
-            } catch (RuntimeException e) {
+            }
+        } catch (RuntimeException e) {
+            synchronized (session) {
                 handleCheckoutFailure(session, ErrorSanitizer.unexpectedCheckoutFailure());
             }
         }
@@ -209,6 +298,8 @@ public class ShoppingAgent implements AutoCloseable {
 
     private void handleCheckoutFailure(AgentSession session, String message) {
         session.checkoutMessage = message;
+        session.currentInvoice = null;
+        session.walletBalance = null;
         session.pendingConfirmation = null;
         session.paymentOutcome = null;
         if (session.state == AgentState.CONFIRM_PAYMENT) {
@@ -218,12 +309,32 @@ public class ShoppingAgent implements AutoCloseable {
     }
 
     public void confirmPayment(AgentSession session, String confirmationId) {
+        OperationClaim claim = claimRequired(session);
+        try {
+            confirmPaymentInternal(session, confirmationId);
+        } finally {
+            releaseOperation(claim);
+        }
+    }
+
+    public void confirmPayment(AgentSession session, String confirmationId, OperationClaim claim) {
+        try {
+            confirmPaymentInternal(session, confirmationId);
+        } finally {
+            releaseOperation(claim);
+        }
+    }
+
+    private void confirmPaymentInternal(AgentSession session, String confirmationId) {
+        Product product;
+        Invoice invoice;
         synchronized (session) {
             if (session.state != AgentState.CONFIRM_PAYMENT) {
                 session.paymentMessage = "در این مرحله امکان پرداخت وجود ندارد.";
                 session.paymentOutcome = new PaymentService.PaymentOutcome(
                         PaymentService.OutcomeStatus.REJECTED_NEEDS_RECONFIRMATION,
                         session.paymentMessage, null);
+                session.touch();
                 return;
             }
             if (session.pendingConfirmation == null
@@ -237,36 +348,54 @@ public class ShoppingAgent implements AutoCloseable {
                         "برای این فاکتور قبلاً تلاش پرداخت ثبت شده است؛ پرداخت مجدد انجام نمی‌شود.");
                 return;
             }
-            Product product = session.selectedProduct;
-            Invoice invoice = session.currentInvoice;
+            product = session.selectedProduct;
+            invoice = session.currentInvoice;
             if (product == null || invoice == null) {
                 rejectWithoutPaying(session, PaymentService.OutcomeStatus.REJECTED_NEEDS_RECONFIRMATION,
                         "فاکتور یا محصول انتخاب‌شده موجود نیست؛ لطفاً دوباره بررسی کنید.");
                 return;
             }
+        }
 
-            // Re-read invoice state before a real payment; if id/amount changed, require a new click.
-            if (!gateway.isMock()) {
-                try {
-                    Invoice fresh = gateway.loadInvoiceForProduct(product);
+        // Re-read invoice state before a real payment; if id/amount changed, require a new click.
+        if (!gateway.isMock()) {
+            try {
+                Invoice fresh = gateway.loadInvoiceForProduct(product);
+                boolean changed = false;
+                synchronized (session) {
                     if (fresh.id() != invoice.id() || !Objects.equals(fresh.amount(), invoice.amount())) {
                         session.currentInvoice = fresh;
                         session.pendingConfirmation = paymentService.prepareConfirmation(session.id, product, fresh);
                         rejectWithoutPaying(session, PaymentService.OutcomeStatus.REJECTED_NEEDS_RECONFIRMATION,
                                 "شناسه یا مبلغ فاکتور تغییر کرده است؛ لطفاً فاکتور جدید را دوباره تأیید کنید.");
                         session.addProgress("فاکتور تغییر کرد؛ تأیید مجدد لازم است.");
-                        return;
+                        changed = true;
                     }
-                } catch (RuntimeException e) {
-                    rejectWithoutPaying(session, PaymentService.OutcomeStatus.REJECTED_NEEDS_RECONFIRMATION,
-                            "خواندن مجدد فاکتور ممکن نشد؛ پرداخت انجام نشد. لطفاً دوباره بررسی کنید.");
+                }
+                if (changed) {
                     return;
                 }
+            } catch (RuntimeException e) {
+                synchronized (session) {
+                    rejectWithoutPaying(session, PaymentService.OutcomeStatus.REJECTED_NEEDS_RECONFIRMATION,
+                            "خواندن مجدد فاکتور ممکن نشد؛ پرداخت انجام نشد. لطفاً دوباره بررسی کنید.");
+                }
+                return;
             }
+        }
 
-            PaymentService.PaymentOutcome outcome = paymentService.confirm(
-                    session.id, confirmationId, invoice, product, session.budgetToman,
-                    () -> session.transitionTo(AgentState.PAY));
+        Long budgetToman;
+        synchronized (session) {
+            budgetToman = session.budgetToman;
+        }
+        PaymentService.PaymentOutcome outcome = paymentService.confirm(
+                session.id, confirmationId, invoice, product, budgetToman,
+                () -> {
+                    synchronized (session) {
+                        session.transitionTo(AgentState.PAY);
+                    }
+                });
+        synchronized (session) {
             session.paymentOutcome = outcome;
             session.paymentMessage = outcome.message();
             switch (outcome.status()) {
@@ -314,6 +443,25 @@ public class ShoppingAgent implements AutoCloseable {
     }
 
     public void verifyPayment(AgentSession session) {
+        OperationClaim claim = claimRequired(session);
+        try {
+            verifyPaymentInternal(session);
+        } finally {
+            releaseOperation(claim);
+        }
+    }
+
+    public void verifyPayment(AgentSession session, OperationClaim claim) {
+        try {
+            verifyPaymentInternal(session);
+        } finally {
+            releaseOperation(claim);
+        }
+    }
+
+    private void verifyPaymentInternal(AgentSession session) {
+        Invoice invoice;
+        Product product;
         synchronized (session) {
             if (session.state != AgentState.VERIFY) {
                 return;
@@ -321,23 +469,97 @@ public class ShoppingAgent implements AutoCloseable {
             if (session.currentInvoice == null || session.selectedProduct == null) {
                 return;
             }
+            invoice = session.currentInvoice;
+            product = session.selectedProduct;
+        }
+        PaymentService.PaymentOutcome outcome = paymentService.verify(invoice, product, session.id);
+        synchronized (session) {
+            session.paymentOutcome = outcome;
+            session.paymentMessage = outcome.message();
+            if (outcome.status() == PaymentService.OutcomeStatus.PAID) {
+                session.paymentCompleted = true;
+                session.transitionTo(AgentState.DONE);
+                session.addProgress("پرداخت با موفقیت تأیید شد.");
+            } else {
+                session.addProgress(outcome.message());
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Session operation ownership
+    // ---------------------------------------------------------------------
+
+    /**
+     * Identity token for one active session operation (request loop, reply, selection,
+     * checkout refresh, payment confirmation/verification). Only the holder may clear busy.
+     */
+    public static final class OperationClaim {
+        private final AgentSession session;
+
+        private OperationClaim(AgentSession session) {
+            this.session = session;
+        }
+    }
+
+    public OperationClaim tryClaimOperation(AgentSession session) {
+        synchronized (session) {
+            if (session.busy || session.activeOperation != null) {
+                return null;
+            }
+            OperationClaim claim = new OperationClaim(session);
+            session.activeOperation = claim;
             session.busy = true;
-            try {
-                PaymentService.PaymentOutcome outcome = paymentService.verify(
-                        session.currentInvoice, session.selectedProduct, session.id);
-                session.paymentOutcome = outcome;
-                session.paymentMessage = outcome.message();
-                if (outcome.status() == PaymentService.OutcomeStatus.PAID) {
-                    session.paymentCompleted = true;
-                    session.transitionTo(AgentState.DONE);
-                    session.addProgress("پرداخت با موفقیت تأیید شد.");
-                } else {
-                    session.addProgress(outcome.message());
-                }
-            } finally {
+            session.touch();
+            return claim;
+        }
+    }
+
+    private OperationClaim claimRequired(AgentSession session) {
+        OperationClaim claim = tryClaimOperation(session);
+        if (claim == null) {
+            throw new IllegalStateException("درخواست قبلی هنوز در حال پردازش است.");
+        }
+        return claim;
+    }
+
+    public void releaseOperation(OperationClaim claim) {
+        if (claim == null) {
+            return;
+        }
+        AgentSession session = claim.session;
+        synchronized (session) {
+            if (session.activeOperation == claim) {
+                session.activeOperation = null;
                 session.busy = false;
                 session.touch();
             }
+        }
+    }
+
+    private static boolean isClaimActive(AgentSession session, OperationClaim claim) {
+        return claim != null && session.activeOperation == claim;
+    }
+
+    public void recordRequestAsyncFailure(AgentSession session, String sanitizedMessage) {
+        synchronized (session) {
+            fail(session, sanitizedMessage);
+        }
+    }
+
+    public void recordCheckoutAsyncFailure(AgentSession session, String sanitizedMessage) {
+        synchronized (session) {
+            session.checkoutMessage = sanitizedMessage;
+            session.addProgress(sanitizedMessage);
+            session.touch();
+        }
+    }
+
+    public void recordPaymentAsyncFailure(AgentSession session, String sanitizedMessage) {
+        synchronized (session) {
+            session.paymentMessage = sanitizedMessage;
+            session.addProgress(sanitizedMessage);
+            session.touch();
         }
     }
 
@@ -351,15 +573,39 @@ public class ShoppingAgent implements AutoCloseable {
 
     private void runSearchLoop(AgentSession session) {
         if (session.deadline == null) {
-            session.deadline = new Deadline(config.softDeadlineMs, config.hardDeadlineMs, nanoTime);
+            synchronized (session) {
+                if (session.deadline == null) {
+                    session.deadline = new Deadline(config.softDeadlineMs, config.hardDeadlineMs, nanoTime);
+                }
+            }
         }
         session.deadline.resume();
-        if (session.state == AgentState.UNDERSTAND) {
-            session.transitionTo(AgentState.SEARCH_LOOP);
+        synchronized (session) {
+            if (session.state == AgentState.UNDERSTAND) {
+                session.transitionTo(AgentState.SEARCH_LOOP);
+            }
         }
+        CancellationToken cancellation = new CancellationToken(() -> {
+            Deadline deadline = session.deadline;
+            if (deadline == null || deadline.hardExpired()) {
+                return 0L;
+            }
+            return deadline.remainingHardMs();
+        });
         try {
-            while (!session.awaitingUser && session.state != AgentState.PRESENT && session.state != AgentState.FAILED) {
-                if (session.searchRounds >= config.maxLlmRounds) {
+            while (true) {
+                boolean awaiting;
+                AgentState currentState;
+                int rounds;
+                synchronized (session) {
+                    awaiting = session.awaitingUser;
+                    currentState = session.state;
+                    rounds = session.searchRounds;
+                }
+                if (awaiting || currentState == AgentState.PRESENT || currentState == AgentState.FAILED) {
+                    break;
+                }
+                if (rounds >= config.maxLlmRounds) {
                     finishWithBestFound(session, "max LLM rounds reached");
                     break;
                 }
@@ -380,11 +626,13 @@ public class ShoppingAgent implements AutoCloseable {
                     finishWithBestFound(session, "search deadline reached");
                     break;
                 } catch (RequestInterruptedException e) {
+                    cancellation.cancel();
                     Thread.currentThread().interrupt();
                     fail(session, ErrorSanitizer.interruptedRequestFailure());
                     return;
                 } catch (RuntimeException e) {
                     if (Thread.currentThread().isInterrupted() || isInterruptedLlm(e)) {
+                        cancellation.cancel();
                         Thread.currentThread().interrupt();
                         fail(session, ErrorSanitizer.interruptedRequestFailure());
                     } else if (deadlineExpired(session)) {
@@ -402,8 +650,10 @@ public class ShoppingAgent implements AutoCloseable {
                     fail(session, ErrorSanitizer.malformedLlmFailure());
                     return;
                 }
-                session.searchRounds++;
-                session.usage = session.usage.plus(response.usage());
+                synchronized (session) {
+                    session.searchRounds++;
+                    session.usage = session.usage.plus(response.usage());
+                }
                 if (session.deadline.softExpired()) {
                     finishWithBestFound(session, "search deadline reached");
                     return;
@@ -422,21 +672,30 @@ public class ShoppingAgent implements AutoCloseable {
                             fail(session, ErrorSanitizer.malformedLlmFailure());
                             return;
                         }
-                        session.history.add(msg);
-                        if (msg.content() != null && !msg.content().isBlank()) {
-                            session.assistantMessage = msg.content();
+                        synchronized (session) {
+                            session.history.add(msg);
+                            if (msg.content() != null && !msg.content().isBlank()) {
+                                session.assistantMessage = msg.content();
+                            }
                         }
                         try {
-                            executeToolCalls(session, msg.toolCalls());
+                            executeToolCalls(session, msg.toolCalls(), cancellation);
                         } catch (RequestInterruptedException e) {
+                            cancellation.cancel();
                             Thread.currentThread().interrupt();
                             fail(session, ErrorSanitizer.interruptedRequestFailure());
                             return;
                         }
-                        if (session.awaitingUser) {
+                        boolean awaitingNow;
+                        AgentState stateNow;
+                        synchronized (session) {
+                            awaitingNow = session.awaitingUser;
+                            stateNow = session.state;
+                        }
+                        if (awaitingNow) {
                             return;
                         }
-                        if (session.state == AgentState.PRESENT || session.state == AgentState.FAILED) {
+                        if (stateNow == AgentState.PRESENT || stateNow == AgentState.FAILED) {
                             break;
                         }
                         if (deadlineExpired(session)) {
@@ -448,32 +707,48 @@ public class ShoppingAgent implements AutoCloseable {
                         // stop is final: tool calls, if any, are never executed.
                         String content = msg.content();
                         if (content != null && !content.isBlank()) {
-                            session.history.add(LlmMessage.assistant(content));
-                            session.assistantMessage = content;
+                            synchronized (session) {
+                                session.history.add(LlmMessage.assistant(content));
+                                session.assistantMessage = content;
+                            }
                             if (deadlineExpired(session)) {
                                 finishWithBestFound(session, "search deadline reached");
                                 return;
                             }
-                            if (!session.recommendations.isEmpty()) {
-                                ensureRecommendationFinalMessage(session);
-                                session.transitionTo(AgentState.PRESENT);
-                                session.addProgress("پیشنهادها آماده شد.");
-                            } else {
-                                session.transitionTo(AgentState.PRESENT);
-                                session.addProgress(session.candidates.isEmpty()
-                                        ? "محصول مناسبی پیدا نشد."
-                                        : "نتیجه نهایی آماده شد.");
+                            boolean hasRecommendations;
+                            boolean hasCandidates;
+                            synchronized (session) {
+                                hasRecommendations = !session.recommendations.isEmpty();
+                                hasCandidates = !session.candidates.isEmpty();
+                                if (hasRecommendations) {
+                                    ensureRecommendationFinalMessage(session);
+                                    session.transitionTo(AgentState.PRESENT);
+                                    session.addProgress("پیشنهادها آماده شد.");
+                                } else {
+                                    session.transitionTo(AgentState.PRESENT);
+                                    session.addProgress(hasCandidates
+                                            ? "نتیجه نهایی آماده شد."
+                                            : "محصول مناسبی پیدا نشد.");
+                                }
                             }
-                        } else if (!session.recommendations.isEmpty()) {
-                            if (deadlineExpired(session)) {
-                                finishWithBestFound(session, "search deadline reached");
-                                return;
-                            }
-                            ensureRecommendationFinalMessage(session);
-                            session.transitionTo(AgentState.PRESENT);
-                            session.addProgress("پیشنهادها آماده شد.");
                         } else {
-                            finishWithBestFound(session, "assistant ended");
+                            boolean hasRecommendations;
+                            synchronized (session) {
+                                hasRecommendations = !session.recommendations.isEmpty();
+                            }
+                            if (hasRecommendations) {
+                                if (deadlineExpired(session)) {
+                                    finishWithBestFound(session, "search deadline reached");
+                                    return;
+                                }
+                                synchronized (session) {
+                                    ensureRecommendationFinalMessage(session);
+                                    session.transitionTo(AgentState.PRESENT);
+                                    session.addProgress("پیشنهادها آماده شد.");
+                                }
+                            } else {
+                                finishWithBestFound(session, "assistant ended");
+                            }
                         }
                         return;
                     }
@@ -492,6 +767,7 @@ public class ShoppingAgent implements AutoCloseable {
                 }
             }
         } finally {
+            cancellation.cancel();
             if (session.deadline != null) {
                 session.deadline.pause();
             }
@@ -577,10 +853,12 @@ public class ShoppingAgent implements AutoCloseable {
     }
 
     private List<LlmMessage> buildMessages(AgentSession session) {
-        List<LlmMessage> messages = new ArrayList<>();
-        messages.add(LlmMessage.system(buildSystemPrompt(session)));
-        messages.addAll(session.history);
-        return messages;
+        synchronized (session) {
+            List<LlmMessage> messages = new ArrayList<>();
+            messages.add(LlmMessage.system(buildSystemPrompt(session)));
+            messages.addAll(session.history);
+            return messages;
+        }
     }
 
     private String buildSystemPrompt(AgentSession session) {
@@ -615,10 +893,10 @@ public class ShoppingAgent implements AutoCloseable {
 
     private static final int MAX_DETAIL_ATTEMPTS = 2;
 
-    private record PreparedTool(LlmToolCall call, String name, AgentToolArguments.Validated args, String error,
-                                boolean readTool, CompletableFuture<?> future, boolean reused) {}
+    record PreparedTool(LlmToolCall call, String name, AgentToolArguments.Validated args, String error,
+                        boolean readTool, CompletableFuture<?> future, boolean reused) {}
 
-    private void executeToolCalls(AgentSession session, List<LlmToolCall> calls) {
+    private void executeToolCalls(AgentSession session, List<LlmToolCall> calls, CancellationToken cancellation) {
         int controlCount = 0;
         for (LlmToolCall call : calls) {
             if (isControlTool(call.name())) {
@@ -636,12 +914,19 @@ public class ShoppingAgent implements AutoCloseable {
                 continue;
             }
             accepted++;
-            if (deadlineExpired(session)) {
+            if (deadlineExpired(session) || cancellation.isCancelled()) {
                 prepared.add(new PreparedTool(call, call.name(), null, DEADLINE_TOOL_ERROR,
                         false, null, false));
                 continue;
             }
-            prepared.add(prepareTool(session, call));
+            try {
+                prepared.add(prepareTool(session, call, cancellation));
+            } catch (RuntimeException e) {
+                // Preparation must never orphan an assistant tool_call without a tool result.
+                String name = call == null ? null : call.name();
+                prepared.add(new PreparedTool(call, name, null, readableToolError(e),
+                        false, null, false));
+            }
         }
         if (controlCount > 1) {
             for (int i = 0; i < prepared.size(); i++) {
@@ -655,46 +940,88 @@ public class ShoppingAgent implements AutoCloseable {
         }
         List<String> contents = new ArrayList<>(Collections.nCopies(calls.size(), null));
         int pendingControlIndex = -1;
+        RequestInterruptedException interrupted = null;
         // Deterministic mixed-batch policy: valid read tools run first in call order,
         // then at most one control tool runs last. Tool results are appended in original
         // assistant call order so tool_call_id ordering stays intact.
         try {
-            for (int i = 0; i < prepared.size(); i++) {
-                PreparedTool p = prepared.get(i);
-                if (p.error() != null) {
-                    contents.set(i, errorJson(p.error()));
-                    continue;
+            try {
+                for (int i = 0; i < prepared.size(); i++) {
+                    PreparedTool p = prepared.get(i);
+                    if (p.error() != null) {
+                        contents.set(i, errorJson(p.error()));
+                        continue;
+                    }
+                    if (p.readTool()) {
+                        if (interrupted != null || Thread.currentThread().isInterrupted()) {
+                            if (interrupted == null) {
+                                interrupted = new RequestInterruptedException();
+                            }
+                            cancelFuture(p);
+                            contents.set(i, errorJson("tool execution interrupted."));
+                            continue;
+                        }
+                        try {
+                            contents.set(i, awaitAndApply(session, p, cancellation));
+                        } catch (RequestInterruptedException e) {
+                            if (interrupted == null) {
+                                interrupted = e;
+                            }
+                            cancelFuture(p);
+                            contents.set(i, errorJson("tool execution interrupted."));
+                        } catch (RuntimeException e) {
+                            cancelFuture(p);
+                            contents.set(i, errorJson(readableToolError(e)));
+                        }
+                    } else {
+                        pendingControlIndex = i;
+                    }
                 }
-                if (p.readTool()) {
-                    contents.set(i, awaitAndApply(session, p));
-                } else {
-                    pendingControlIndex = i;
+                if (pendingControlIndex >= 0) {
+                    PreparedTool control = prepared.get(pendingControlIndex);
+                    if (interrupted != null || Thread.currentThread().isInterrupted()) {
+                        if (interrupted == null) {
+                            interrupted = new RequestInterruptedException();
+                        }
+                        contents.set(pendingControlIndex, errorJson("tool execution interrupted."));
+                    } else if (deadlineExpired(session) || cancellation.isCancelled()) {
+                        contents.set(pendingControlIndex, errorJson(DEADLINE_TOOL_ERROR));
+                    } else {
+                        try {
+                            contents.set(pendingControlIndex, executeControl(session, control));
+                        } catch (RuntimeException e) {
+                            contents.set(pendingControlIndex, errorJson(readableToolError(e)));
+                        }
+                    }
+                }
+            } finally {
+                for (PreparedTool p : prepared) {
+                    cancelFuture(p);
+                    clearDetailPending(session, p);
                 }
             }
-            if (pendingControlIndex >= 0) {
-                PreparedTool control = prepared.get(pendingControlIndex);
-                if (deadlineExpired(session)) {
-                    contents.set(pendingControlIndex, errorJson(DEADLINE_TOOL_ERROR));
-                } else {
-                    contents.set(pendingControlIndex, executeControl(session, control));
+        } finally {
+            // Always close the assistant tool_calls message with exactly one tool result per call,
+            // even if an unexpected failure escapes execution or cleanup.
+            synchronized (session) {
+                for (int i = 0; i < prepared.size(); i++) {
+                    PreparedTool p = prepared.get(i);
+                    String content = contents.get(i);
+                    if (content == null) {
+                        content = errorJson("tool execution failed");
+                    }
+                    session.history.add(LlmMessage.tool(p.call().id(), content));
                 }
             }
-        } catch (RequestInterruptedException e) {
-            for (PreparedTool p : prepared) {
-                if (p.future() != null) {
-                    p.future().cancel(true);
-                }
-                clearDetailPending(session, p);
-            }
-            throw e;
         }
-        for (int i = 0; i < prepared.size(); i++) {
-            PreparedTool p = prepared.get(i);
-            String content = contents.get(i);
-            if (content == null) {
-                content = errorJson("tool execution failed");
-            }
-            session.history.add(LlmMessage.tool(p.call().id(), content));
+        if (interrupted != null) {
+            throw interrupted;
+        }
+    }
+
+    private static void cancelFuture(PreparedTool p) {
+        if (p.future() != null && !p.future().isDone()) {
+            p.future().cancel(true);
         }
     }
 
@@ -702,7 +1029,7 @@ public class ShoppingAgent implements AutoCloseable {
         return AgentToolCatalog.ASK_USER.equals(name) || AgentToolCatalog.RECOMMEND.equals(name);
     }
 
-    private PreparedTool prepareTool(AgentSession session, LlmToolCall call) {
+    PreparedTool prepareTool(AgentSession session, LlmToolCall call, CancellationToken cancellation) {
         String name = call.name();
         AgentToolCatalog.ToolSpec spec = toolCatalog.find(name).orElse(null);
         if (spec == null) {
@@ -719,13 +1046,13 @@ public class ShoppingAgent implements AutoCloseable {
             if (spec.kind() == AgentToolCatalog.Kind.READ) {
                 return switch (name) {
                     case AgentToolCatalog.SEARCH_PRODUCTS ->
-                            prepareSearch(session, call, (AgentToolArguments.Search) args);
+                            prepareSearch(session, call, (AgentToolArguments.Search) args, cancellation);
                     case AgentToolCatalog.LIST_CATEGORIES ->
-                            prepareCategories(session, call, args);
+                            prepareCategories(session, call, args, cancellation);
                     case AgentToolCatalog.GET_PRODUCT_DETAILS ->
-                            prepareDetails(session, call, (AgentToolArguments.ProductId) args);
+                            prepareDetails(session, call, (AgentToolArguments.ProductId) args, cancellation);
                     case AgentToolCatalog.GET_SHIPPING_INFO ->
-                            prepareShipping(session, call, (AgentToolArguments.ProductId) args);
+                            prepareShipping(session, call, (AgentToolArguments.ProductId) args, cancellation);
                     default -> new PreparedTool(call, name, args,
                             "Unknown tool: " + safeToolName(name), false, null, false);
                 };
@@ -736,108 +1063,134 @@ public class ShoppingAgent implements AutoCloseable {
         }
     }
 
-    private PreparedTool prepareSearch(AgentSession session, LlmToolCall call, AgentToolArguments.Search args) {
+    private PreparedTool prepareSearch(AgentSession session, LlmToolCall call,
+                                       AgentToolArguments.Search args, CancellationToken cancellation) {
         SessionReadCache.SearchKey key = new SessionReadCache.SearchKey(
                 args.q().strip(), args.rows(), args.start());
         SessionReadCache.Loaded<List<Product>> loaded = session.searchCache.getOrLoad(
                 key,
-                () -> api.searchProducts(key.q(), key.rows(), key.start()),
+                () -> api.searchProducts(key.q(), key.rows(), key.start(), cancellation),
                 raw -> raw == null ? List.of() : List.copyOf(raw),
-                toolExecutor);
+                toolExecutor, cancellation);
         return new PreparedTool(call, AgentToolCatalog.SEARCH_PRODUCTS, args, null,
                 true, loaded.future(), loaded.reused());
     }
 
     private PreparedTool prepareCategories(AgentSession session, LlmToolCall call,
-                                           AgentToolArguments.Validated args) {
+                                           AgentToolArguments.Validated args, CancellationToken cancellation) {
         SessionReadCache.Loaded<List<Category>> loaded = session.categoryCache.getOrLoad(
                 Boolean.TRUE,
-                api::listCategories,
+                () -> api.listCategories(cancellation),
                 raw -> raw == null ? List.of() : List.copyOf(raw),
-                toolExecutor);
+                toolExecutor, cancellation);
         return new PreparedTool(call, AgentToolCatalog.LIST_CATEGORIES, args, null,
                 true, loaded.future(), loaded.reused());
     }
 
     private PreparedTool prepareDetails(AgentSession session, LlmToolCall call,
-                                        AgentToolArguments.ProductId args) {
+                                        AgentToolArguments.ProductId args, CancellationToken cancellation) {
         long productId = args.productId();
-        if (!session.candidates.containsKey(productId)) {
-            throw new IllegalArgumentException("product_id " + productId + " is not in the current search candidates; call search_products first");
-        }
-        if (session.detailedProducts.containsKey(productId)) {
-            return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null,
-                    true, null, true);
-        }
-        if (session.detailPending.containsKey(productId)) {
-            return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null,
-                    true, session.detailPending.get(productId), true);
-        }
-        int productAttempts = session.detailAttempts.getOrDefault(productId, 0);
-        if (productAttempts >= MAX_DETAIL_ATTEMPTS) {
-            String cachedFailure = session.detailFailures.get(productId);
-            throw new IllegalArgumentException(cachedFailure == null
-                    ? "detail fetch failed for product " + productId
-                    : cachedFailure);
-        }
-        if (session.detailFetchAttempts >= config.maxDetailFetches) {
-            throw new IllegalArgumentException("detail fetch limit reached (" + config.maxDetailFetches + ")");
-        }
+        boolean newlyRequested;
+        synchronized (session) {
+            if (!session.candidates.containsKey(productId)) {
+                throw new IllegalArgumentException("product_id " + productId + " is not in the current search candidates; call search_products first");
+            }
+            if (session.detailedProducts.containsKey(productId)) {
+                return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null,
+                        true, null, true);
+            }
+            if (session.detailPending.containsKey(productId)) {
+                return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null,
+                        true, session.detailPending.get(productId), true);
+            }
+            int productAttempts = session.detailAttempts.getOrDefault(productId, 0);
+            if (productAttempts >= MAX_DETAIL_ATTEMPTS) {
+                String cachedFailure = session.detailFailures.get(productId);
+                throw new IllegalArgumentException(cachedFailure == null
+                        ? "detail fetch failed for product " + productId
+                        : cachedFailure);
+            }
+            if (session.detailFetchAttempts >= config.maxDetailFetches) {
+                throw new IllegalArgumentException("detail fetch limit reached (" + config.maxDetailFetches + ")");
+            }
 
-        boolean newlyRequested = session.detailRequested.add(productId);
-        session.detailFetchAttempts++;
-        session.detailAttempts.merge(productId, 1, Integer::sum);
-        SessionReadCache.Loaded<Product> loaded = session.detailCache.getOrLoad(
-                productId,
-                () -> api.getProductDetails(productId),
-                value -> value,
-                toolExecutor);
-        if (loaded.reused() || !loaded.scheduled()) {
-            session.detailFetchAttempts--;
-            Integer remaining = session.detailAttempts.merge(productId, -1, Integer::sum);
-            if (remaining == null || remaining <= 0) {
-                session.detailAttempts.remove(productId);
+            newlyRequested = session.detailRequested.add(productId);
+            session.detailFetchAttempts++;
+            session.detailAttempts.merge(productId, 1, Integer::sum);
+        }
+        SessionReadCache.Loaded<Product> loaded;
+        try {
+            loaded = session.detailCache.getOrLoad(
+                    productId,
+                    () -> api.getProductDetails(productId, cancellation),
+                    value -> value,
+                    toolExecutor, cancellation);
+        } catch (RuntimeException e) {
+            rollbackDetailReservation(session, productId, newlyRequested);
+            throw e;
+        }
+        synchronized (session) {
+            if (loaded.reused() || !loaded.scheduled()) {
+                rollbackDetailReservationLocked(session, productId, newlyRequested);
+            } else {
+                session.detailPending.put(productId, loaded.future());
             }
-            if (newlyRequested) {
-                session.detailRequested.remove(productId);
-            }
-        } else {
-            session.detailPending.put(productId, loaded.future());
         }
         return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null,
                 true, loaded.future(), loaded.reused());
     }
 
+    private void rollbackDetailReservation(AgentSession session, long productId, boolean newlyRequested) {
+        synchronized (session) {
+            rollbackDetailReservationLocked(session, productId, newlyRequested);
+        }
+    }
+
+    private void rollbackDetailReservationLocked(AgentSession session, long productId, boolean newlyRequested) {
+        session.detailFetchAttempts--;
+        Integer remaining = session.detailAttempts.merge(productId, -1, Integer::sum);
+        if (remaining == null || remaining <= 0) {
+            session.detailAttempts.remove(productId);
+        }
+        if (newlyRequested) {
+            session.detailRequested.remove(productId);
+        }
+    }
+
     private PreparedTool prepareShipping(AgentSession session, LlmToolCall call,
-                                         AgentToolArguments.ProductId args) {
+                                         AgentToolArguments.ProductId args, CancellationToken cancellation) {
         long productId = args.productId();
-        if (!session.candidates.containsKey(productId)) {
-            throw new IllegalArgumentException("product_id " + productId + " is not in the current search candidates");
+        synchronized (session) {
+            if (!session.candidates.containsKey(productId)) {
+                throw new IllegalArgumentException("product_id " + productId + " is not in the current search candidates");
+            }
         }
         SessionReadCache.Loaded<ShippingInfo> loaded = session.shippingCache.getOrLoad(
                 productId,
-                () -> api.getShippingInfo(productId),
+                () -> api.getShippingInfo(productId, cancellation),
                 value -> value,
-                toolExecutor);
+                toolExecutor, cancellation);
         return new PreparedTool(call, AgentToolCatalog.GET_SHIPPING_INFO, args, null,
                 true, loaded.future(), loaded.reused());
     }
 
-    private String awaitAndApply(AgentSession session, PreparedTool p) {
+    private String awaitAndApply(AgentSession session, PreparedTool p, CancellationToken cancellation) {
         Object result = null;
         try {
             if (p.future() != null) {
                 while (true) {
-                    if (hardDeadlineExpired(session)) {
+                    if (hardDeadlineExpired(session) || cancellation.isCancelled()) {
                         p.future().cancel(true);
                         return errorJson(DEADLINE_TOOL_ERROR);
                     }
-                    long remaining = session.deadline.remainingHardMs();
-                    if (remaining <= 0) {
+                    long remaining = session.deadline == null
+                            ? Long.MAX_VALUE
+                            : session.deadline.remainingHardMs();
+                    if (session.deadline != null && remaining <= 0) {
                         p.future().cancel(true);
                         return errorJson(DEADLINE_TOOL_ERROR);
                     }
-                    long waitMs = Math.min(remaining, 50L);
+                    long waitMs = session.deadline == null ? 50L : Math.min(remaining, 50L);
                     try {
                         result = p.future().get(waitMs, TimeUnit.MILLISECONDS);
                         break;
@@ -849,52 +1202,67 @@ public class ShoppingAgent implements AutoCloseable {
                         throw new RequestInterruptedException();
                     } catch (ExecutionException e) {
                         Throwable cause = e.getCause() == null ? e : e.getCause();
-                        if (deadlineExpired(session)) {
+                        if (deadlineExpired(session) || cancellation.isCancelled()) {
                             p.future().cancel(true);
                             return errorJson(DEADLINE_TOOL_ERROR);
                         }
                         String error = readableToolError(cause);
                         if (!(cause instanceof AgentToolExecutor.RejectedException)) {
-                            recordDetailFailure(session, p, error);
+                            synchronized (session) {
+                                recordDetailFailure(session, p, error);
+                            }
                         }
                         return errorJson(error);
                     } catch (CancellationException e) {
-                        if (deadlineExpired(session)) {
+                        if (deadlineExpired(session) || cancellation.isCancelled()) {
                             return errorJson(DEADLINE_TOOL_ERROR);
                         }
                         String error = readableToolError(e);
-                        recordDetailFailure(session, p, error);
+                        synchronized (session) {
+                            recordDetailFailure(session, p, error);
+                        }
                         return errorJson(error);
                     }
                 }
-                if (deadlineExpired(session)) {
+                if (deadlineExpired(session) || cancellation.isCancelled()) {
                     p.future().cancel(true);
                     return errorJson(DEADLINE_TOOL_ERROR);
                 }
-            } else if (deadlineExpired(session)) {
+            } else if (deadlineExpired(session) || cancellation.isCancelled()) {
                 return errorJson(DEADLINE_TOOL_ERROR);
             }
             try {
-                return applyReadResult(session, p.name(), p.args(), result, p.reused());
+                synchronized (session) {
+                    if (deadlineExpired(session) || cancellation.isCancelled()) {
+                        return errorJson(DEADLINE_TOOL_ERROR);
+                    }
+                    return applyReadResult(session, p.name(), p.args(), result, p.reused());
+                }
             } catch (RuntimeException e) {
                 return errorJson(readableToolError(e));
             }
         } finally {
-            clearDetailPending(session, p);
+            synchronized (session) {
+                clearDetailPending(session, p);
+            }
         }
     }
 
     private void recordDetailFailure(AgentSession session, PreparedTool p, String error) {
-        if (AgentToolCatalog.GET_PRODUCT_DETAILS.equals(p.name())
-                && p.args() instanceof AgentToolArguments.ProductId pid) {
-            session.detailFailures.put(pid.productId(), error);
+        synchronized (session) {
+            if (AgentToolCatalog.GET_PRODUCT_DETAILS.equals(p.name())
+                    && p.args() instanceof AgentToolArguments.ProductId pid) {
+                session.detailFailures.put(pid.productId(), error);
+            }
         }
     }
 
     private void clearDetailPending(AgentSession session, PreparedTool p) {
-        if (AgentToolCatalog.GET_PRODUCT_DETAILS.equals(p.name())
-                && p.args() instanceof AgentToolArguments.ProductId pid) {
-            session.detailPending.remove(pid.productId());
+        synchronized (session) {
+            if (AgentToolCatalog.GET_PRODUCT_DETAILS.equals(p.name())
+                    && p.args() instanceof AgentToolArguments.ProductId pid) {
+                session.detailPending.remove(pid.productId());
+            }
         }
     }
 
@@ -1025,54 +1393,58 @@ public class ShoppingAgent implements AutoCloseable {
     }
 
     private String executeControl(AgentSession session, PreparedTool p) {
-        return switch (p.name()) {
-            case AgentToolCatalog.ASK_USER -> {
-                if (session.askUserCount >= 1) {
-                    yield errorJson("ask_user limit reached: at most one clarifying question per request");
+        synchronized (session) {
+            return switch (p.name()) {
+                case AgentToolCatalog.ASK_USER -> {
+                    if (session.askUserCount >= 1) {
+                        yield errorJson("ask_user limit reached: at most one clarifying question per request");
+                    }
+                    AgentToolArguments.AskUser ask = (AgentToolArguments.AskUser) p.args();
+                    session.askUserCount++;
+                    session.awaitingUser = true;
+                    session.pendingQuestionId = p.call().id();
+                    session.pendingQuestion = ask.question();
+                    session.assistantMessage = ask.question();
+                    if (session.deadline != null) {
+                        session.deadline.pause();
+                    }
+                    if (session.state == AgentState.SEARCH_LOOP) {
+                        session.transitionTo(AgentState.UNDERSTAND);
+                    }
+                    session.addProgress("در انتظار پاسخ شما به یک سؤال روشن‌کننده...");
+                    yield Json.write(Map.of("status", "waiting_for_user"));
                 }
-                AgentToolArguments.AskUser ask = (AgentToolArguments.AskUser) p.args();
-                session.askUserCount++;
-                session.awaitingUser = true;
-                session.pendingQuestionId = p.call().id();
-                session.pendingQuestion = ask.question();
-                session.assistantMessage = ask.question();
-                if (session.deadline != null) {
-                    session.deadline.pause();
-                }
-                if (session.state == AgentState.SEARCH_LOOP) {
-                    session.transitionTo(AgentState.UNDERSTAND);
-                }
-                session.addProgress("در انتظار پاسخ شما به یک سؤال روشن‌کننده...");
-                yield Json.write(Map.of("status", "waiting_for_user"));
-            }
-            case AgentToolCatalog.RECOMMEND -> recommend(session, (AgentToolArguments.Recommend) p.args());
-            default -> errorJson("Unknown tool: " + safeToolName(p.name()));
-        };
+                case AgentToolCatalog.RECOMMEND -> recommend(session, (AgentToolArguments.Recommend) p.args());
+                default -> errorJson("Unknown tool: " + safeToolName(p.name()));
+            };
+        }
     }
 
     private String recommend(AgentSession session, AgentToolArguments.Recommend args) {
-        List<Recommendation> recs = new ArrayList<>();
-        for (AgentToolArguments.RecommendationItem item : args.products()) {
-            long productId = item.productId();
-            if (!session.candidates.containsKey(productId)) {
-                return errorJson("product_id " + productId + " is not in current candidates");
+        synchronized (session) {
+            List<Recommendation> recs = new ArrayList<>();
+            for (AgentToolArguments.RecommendationItem item : args.products()) {
+                long productId = item.productId();
+                if (!session.candidates.containsKey(productId)) {
+                    return errorJson("product_id " + productId + " is not in current candidates");
+                }
+                if (!session.detailedProducts.containsKey(productId)) {
+                    return errorJson("fetch get_product_details for product_id " + productId + " before recommending it");
+                }
+                recs.add(new Recommendation(productId, item.reason()));
             }
-            if (!session.detailedProducts.containsKey(productId)) {
-                return errorJson("fetch get_product_details for product_id " + productId + " before recommending it");
+            session.recommendations.clear();
+            session.recommendations.addAll(recs);
+            if (session.state == AgentState.SEARCH_LOOP || session.state == AgentState.UNDERSTAND) {
+                session.transitionTo(AgentState.PRESENT);
             }
-            recs.add(new Recommendation(productId, item.reason()));
+            ensureRecommendationFinalMessage(session);
+            session.addProgress("پیشنهادها آماده شد: " + recs.size() + " محصول.");
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("status", "presented");
+            out.put("count", recs.size());
+            return Json.write(out);
         }
-        session.recommendations.clear();
-        session.recommendations.addAll(recs);
-        if (session.state == AgentState.SEARCH_LOOP || session.state == AgentState.UNDERSTAND) {
-            session.transitionTo(AgentState.PRESENT);
-        }
-        ensureRecommendationFinalMessage(session);
-        session.addProgress("پیشنهادها آماده شد: " + recs.size() + " محصول.");
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("status", "presented");
-        out.put("count", recs.size());
-        return Json.write(out);
     }
 
     private void ensureRecommendationFinalMessage(AgentSession session) {
@@ -1082,33 +1454,35 @@ public class ShoppingAgent implements AutoCloseable {
     }
 
     private void finishWithBestFound(AgentSession session, String reason) {
-        if (session.recommendations.isEmpty()) {
-            List<Product> pool = new ArrayList<>(session.candidates.values());
-            pool.sort(Comparator
-                    .comparing((Product p) -> p.rating() == null ? -1.0 : p.rating(), Comparator.reverseOrder())
-                    .thenComparing(p -> p.reviewCount() == null ? 0 : p.reviewCount(), Comparator.reverseOrder())
-                    .thenComparing(p -> p.price() == null ? Long.MAX_VALUE : p.price()));
-            int count = Math.min(config.maxRecommendations, pool.size());
-            for (int i = 0; i < count; i++) {
-                Product p = pool.get(i);
-                session.recommendations.add(new Recommendation(p.id(), fallbackReason(p)));
-            }
+        synchronized (session) {
             if (session.recommendations.isEmpty()) {
-                session.assistantMessage = noResultsMessage();
-                session.addProgress("محصول مناسبی پیدا نشد.");
-            } else {
-                if (session.assistantMessage == null || session.assistantMessage.isBlank()) {
-                    session.assistantMessage = "بر اساس بهترین نتایج موجود، این پیشنهادها را در نظر بگیرید.";
+                List<Product> pool = new ArrayList<>(session.candidates.values());
+                pool.sort(Comparator
+                        .comparing((Product p) -> p.rating() == null ? -1.0 : p.rating(), Comparator.reverseOrder())
+                        .thenComparing(p -> p.reviewCount() == null ? 0 : p.reviewCount(), Comparator.reverseOrder())
+                        .thenComparing(p -> p.price() == null ? Long.MAX_VALUE : p.price()));
+                int count = Math.min(config.maxRecommendations, pool.size());
+                for (int i = 0; i < count; i++) {
+                    Product p = pool.get(i);
+                    session.recommendations.add(new Recommendation(p.id(), fallbackReason(p)));
                 }
-                session.addProgress("جست‌وجو با بهترین نتایج موجود به پایان رسید.");
+                if (session.recommendations.isEmpty()) {
+                    session.assistantMessage = noResultsMessage();
+                    session.addProgress("محصول مناسبی پیدا نشد.");
+                } else {
+                    if (session.assistantMessage == null || session.assistantMessage.isBlank()) {
+                        session.assistantMessage = "بر اساس بهترین نتایج موجود، این پیشنهادها را در نظر بگیرید.";
+                    }
+                    session.addProgress("جست‌وجو با بهترین نتایج موجود به پایان رسید.");
+                }
+            } else {
+                ensureRecommendationFinalMessage(session);
             }
-        } else {
-            ensureRecommendationFinalMessage(session);
+            if (session.state != AgentState.PRESENT) {
+                session.transitionTo(AgentState.PRESENT);
+            }
+            session.touch();
         }
-        if (session.state != AgentState.PRESENT) {
-            session.transitionTo(AgentState.PRESENT);
-        }
-        session.touch();
     }
 
     private String fallbackReason(Product p) {
@@ -1267,12 +1641,14 @@ public class ShoppingAgent implements AutoCloseable {
     }
 
     private void fail(AgentSession session, String message) {
-        session.error = message;
-        session.assistantMessage = message;
-        if (session.state != AgentState.FAILED) {
-            session.transitionTo(AgentState.FAILED);
+        synchronized (session) {
+            session.error = message;
+            session.assistantMessage = message;
+            if (session.state != AgentState.FAILED) {
+                session.transitionTo(AgentState.FAILED);
+            }
+            session.addProgress(message);
         }
-        session.addProgress(message);
     }
 
     private static String sanitizeCheckoutMessage(String message) {

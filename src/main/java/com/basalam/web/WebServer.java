@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Local web UI served by the JDK built-in HttpServer, bound to 127.0.0.1 only.
@@ -130,6 +131,11 @@ public class WebServer {
             return;
         }
         AgentSession session = agent.newSession();
+        ShoppingAgent.OperationClaim claim = agent.tryClaimOperation(session);
+        if (claim == null) {
+            sendJson(exchange, 503, Map.of("error", "امکان پردازش درخواست جدید وجود ندارد."));
+            return;
+        }
         sessions.put(session.id, session);
         // Keep the map bounded; old sessions are not reused for a new request.
         if (sessions.size() > 50) {
@@ -140,7 +146,22 @@ public class WebServer {
                     .toList()
                     .forEach(sessions::remove);
         }
-        executor.submit(() -> agent.startNewRequest(session, text));
+        try {
+            executor.submit(() -> {
+                try {
+                    agent.startNewRequest(session, text, claim);
+                } catch (RuntimeException e) {
+                    agent.recordRequestAsyncFailure(session, ErrorSanitizer.unexpectedRequestFailure());
+                } finally {
+                    agent.releaseOperation(claim);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            agent.releaseOperation(claim);
+            sessions.remove(session.id, session);
+            sendJson(exchange, 503, Map.of("error", "امکان پردازش درخواست جدید وجود ندارد."));
+            return;
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("sessionId", session.id);
         out.put("state", session.state.name());
@@ -159,6 +180,7 @@ public class WebServer {
             sendJson(exchange, 400, Map.of("error", "پاسخ نامعتبر است."));
             return;
         }
+        ShoppingAgent.OperationClaim claim;
         synchronized (session) {
             if (!session.awaitingUser
                     || session.state != AgentState.UNDERSTAND
@@ -167,25 +189,32 @@ public class WebServer {
                 sendJson(exchange, 409, Map.of("error", "در حال حاضر پرسشی در انتظار پاسخ نیست."));
                 return;
             }
-            if (session.busy) {
-                sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
-                return;
-            }
             if (session.deadline != null
                     && (session.deadline.softExpired() || session.deadline.hardExpired())) {
                 sendJson(exchange, 409, Map.of("error", "مهلت پاسخ به این پرسش تمام شده است."));
                 return;
             }
-            session.busy = true;
-        }
-        executor.submit(() -> {
-            try {
-                agent.handleUserReply(session, text);
-            } finally {
-                session.busy = false;
-                session.touch();
+            claim = agent.tryClaimOperation(session);
+            if (claim == null) {
+                sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
+                return;
             }
-        });
+        }
+        try {
+            executor.submit(() -> {
+                try {
+                    agent.handleUserReply(session, text, claim);
+                } catch (RuntimeException e) {
+                    agent.recordRequestAsyncFailure(session, ErrorSanitizer.unexpectedReplyFailure());
+                } finally {
+                    agent.releaseOperation(claim);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            agent.releaseOperation(claim);
+            sendJson(exchange, 503, Map.of("error", "امکان پردازش درخواست جدید وجود ندارد."));
+            return;
+        }
         sendJson(exchange, 200, Map.of("ok", true));
     }
 
@@ -201,19 +230,13 @@ public class WebServer {
             sendJson(exchange, 400, Map.of("error", "شناسه محصول نامعتبر است."));
             return;
         }
-        synchronized (session) {
-            if (session.busy) {
-                sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
-                return;
-            }
-            try {
-                agent.selectProduct(session, pidNode.asLong());
-            } catch (IllegalStateException | IllegalArgumentException e) {
-                sendJson(exchange, 409, Map.of("error",
-                        ErrorSanitizer.publicValidationMessage(new IllegalArgumentException(e.getMessage()),
-                                "امکان انتخاب محصول در این مرحله نیست.")));
-                return;
-            }
+        try {
+            agent.selectProduct(session, pidNode.asLong());
+        } catch (IllegalStateException | IllegalArgumentException e) {
+            sendJson(exchange, 409, Map.of("error",
+                    ErrorSanitizer.publicValidationMessage(new IllegalArgumentException(e.getMessage()),
+                            "امکان انتخاب محصول در این مرحله نیست.")));
+            return;
         }
         sendJson(exchange, 200, agent.view(session));
     }
@@ -225,20 +248,26 @@ public class WebServer {
             sendJson(exchange, 404, Map.of("error", "نشست پیدا نشد."));
             return;
         }
-        if (!beginBusy(session)) {
+        ShoppingAgent.OperationClaim claim = agent.tryClaimOperation(session);
+        if (claim == null) {
             sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
             return;
         }
-        executor.submit(() -> {
-            try {
-                agent.refreshCheckout(session);
-            } catch (RuntimeException e) {
-                session.checkoutMessage = ErrorSanitizer.unexpectedCheckoutFailure();
-                session.addProgress(session.checkoutMessage);
-            } finally {
-                endBusy(session);
-            }
-        });
+        try {
+            executor.submit(() -> {
+                try {
+                    agent.refreshCheckout(session, claim);
+                } catch (RuntimeException e) {
+                    agent.recordCheckoutAsyncFailure(session, ErrorSanitizer.unexpectedCheckoutFailure());
+                } finally {
+                    agent.releaseOperation(claim);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            agent.releaseOperation(claim);
+            sendJson(exchange, 503, Map.of("error", "امکان پردازش درخواست جدید وجود ندارد."));
+            return;
+        }
         sendJson(exchange, 200, Map.of("ok", true));
     }
 
@@ -254,20 +283,26 @@ public class WebServer {
             sendJson(exchange, 400, Map.of("error", "تأییدیه نامعتبر است."));
             return;
         }
-        if (!beginBusy(session)) {
+        ShoppingAgent.OperationClaim claim = agent.tryClaimOperation(session);
+        if (claim == null) {
             sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
             return;
         }
-        executor.submit(() -> {
-            try {
-                agent.confirmPayment(session, confirmationId);
-            } catch (RuntimeException e) {
-                session.paymentMessage = ErrorSanitizer.unexpectedPaymentFailure();
-                session.addProgress(session.paymentMessage);
-            } finally {
-                endBusy(session);
-            }
-        });
+        try {
+            executor.submit(() -> {
+                try {
+                    agent.confirmPayment(session, confirmationId, claim);
+                } catch (RuntimeException e) {
+                    agent.recordPaymentAsyncFailure(session, ErrorSanitizer.unexpectedPaymentFailure());
+                } finally {
+                    agent.releaseOperation(claim);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            agent.releaseOperation(claim);
+            sendJson(exchange, 503, Map.of("error", "امکان پردازش درخواست جدید وجود ندارد."));
+            return;
+        }
         sendJson(exchange, 200, Map.of("ok", true));
     }
 
@@ -278,38 +313,27 @@ public class WebServer {
             sendJson(exchange, 404, Map.of("error", "نشست پیدا نشد."));
             return;
         }
-        if (!beginBusy(session)) {
+        ShoppingAgent.OperationClaim claim = agent.tryClaimOperation(session);
+        if (claim == null) {
             sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
             return;
         }
-        executor.submit(() -> {
-            try {
-                agent.verifyPayment(session);
-            } catch (RuntimeException e) {
-                session.paymentMessage = ErrorSanitizer.unexpectedPaymentVerificationFailure();
-                session.addProgress(session.paymentMessage);
-            } finally {
-                endBusy(session);
-            }
-        });
+        try {
+            executor.submit(() -> {
+                try {
+                    agent.verifyPayment(session, claim);
+                } catch (RuntimeException e) {
+                    agent.recordPaymentAsyncFailure(session, ErrorSanitizer.unexpectedPaymentVerificationFailure());
+                } finally {
+                    agent.releaseOperation(claim);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            agent.releaseOperation(claim);
+            sendJson(exchange, 503, Map.of("error", "امکان پردازش درخواست جدید وجود ندارد."));
+            return;
+        }
         sendJson(exchange, 200, Map.of("ok", true));
-    }
-
-    private static boolean beginBusy(AgentSession session) {
-        synchronized (session) {
-            if (session.busy) {
-                return false;
-            }
-            session.busy = true;
-            return true;
-        }
-    }
-
-    private static void endBusy(AgentSession session) {
-        synchronized (session) {
-            session.busy = false;
-            session.touch();
-        }
     }
 
     private AgentSession requireSession(JsonNode body) {
