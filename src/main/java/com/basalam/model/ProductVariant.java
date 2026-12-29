@@ -19,6 +19,10 @@ public record ProductVariant(
         JsonNode discount,
         List<PropertyValue> properties
 ) {
+    public ProductVariant {
+        properties = properties == null ? null : List.copyOf(properties);
+    }
+
     /**
      * Documented variant property reference (core_a74ad8_VariantPropertyResponse).
      */

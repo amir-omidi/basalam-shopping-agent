@@ -1,17 +1,22 @@
 package com.basalam;
 
 import com.basalam.model.Product;
+import com.basalam.model.ProductAttribute;
+import com.basalam.model.ProductAttributeGroup;
 import com.basalam.model.ProductVariant;
 import com.basalam.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProductModelTest {
@@ -110,7 +115,7 @@ class ProductModelTest {
     }
 
     @Test
-    void mergeDetailNullFieldsNeverEraseExistingValues() {
+    void mergeDetailNullFieldsPreserveExistingValuesExceptDetailAuthoritativeSaleability() {
         List<ProductVariant> variants = List.of(new ProductVariant(
                 10L, 5, 100_000L, 110_000L, "LIST-SKU",
                 Json.parse("{\"amount\":1000}"), List.of()));
@@ -166,7 +171,8 @@ class ProductModelTest {
         assertEquals(5, merged.inventory());
         assertEquals(5, merged.variantStock());
         assertEquals(Boolean.TRUE, merged.canAddToCart());
-        assertEquals(Boolean.TRUE, merged.saleable());
+        assertNull(merged.saleable(), "detail without is_saleable leaves saleability unknown");
+        assertEquals("unknown", merged.saleabilityStatus());
         assertEquals(Boolean.TRUE, merged.showable());
         assertEquals(Boolean.TRUE, merged.available());
         assertEquals(Boolean.TRUE, merged.published());
@@ -349,6 +355,8 @@ class ProductModelTest {
         assertNull(fromOldConstructor.hasSelectableVariation());
         assertNull(fromOldConstructor.description());
         assertNull(fromOldConstructor.variants());
+        assertNull(fromOldConstructor.attributes());
+        assertNull(fromOldConstructor.attributeGroups());
 
         Product minimal = Product.builder().id(2L).build();
         assertEquals(2L, minimal.id());
@@ -379,6 +387,136 @@ class ProductModelTest {
         assertNull(minimal.summary());
         assertNull(minimal.description());
         assertNull(minimal.variants());
+        assertNull(minimal.attributes());
+        assertNull(minimal.attributeGroups());
         assertFalse(minimal.detailLoaded());
+    }
+
+    @Test
+    void mergeDetailPreservesOrReplacesDocumentedAttributesAndGroups() {
+        List<ProductAttribute> listAttributes = List.of(new ProductAttribute("list-key", "list-value"));
+        List<ProductAttributeGroup> listGroups = List.of(
+                new ProductAttributeGroup("list-group", List.of(new ProductAttribute("k", "v"))));
+        Product existing = Product.builder()
+                .id(1L)
+                .title("List")
+                .attributes(listAttributes)
+                .attributeGroups(listGroups)
+                .build();
+
+        Product mergedWithoutDetailAttributes = existing.mergeDetail(Product.builder()
+                .id(1L)
+                .title("Detail")
+                .saleable(true)
+                .detailLoaded(true)
+                .build());
+        assertEquals(listAttributes, mergedWithoutDetailAttributes.attributes());
+        assertEquals(listGroups, mergedWithoutDetailAttributes.attributeGroups());
+
+        List<ProductAttribute> detailAttributes = List.of(new ProductAttribute("detail-key", "detail-value"));
+        List<ProductAttributeGroup> detailGroups = List.of(
+                new ProductAttributeGroup("detail-group", List.of(new ProductAttribute("dk", "dv"))));
+        Product mergedWithDetailAttributes = existing.mergeDetail(Product.builder()
+                .id(1L)
+                .title("Detail")
+                .saleable(true)
+                .attributes(detailAttributes)
+                .attributeGroups(detailGroups)
+                .detailLoaded(true)
+                .build());
+        assertEquals(detailAttributes, mergedWithDetailAttributes.attributes());
+        assertEquals(detailGroups, mergedWithDetailAttributes.attributeGroups());
+        assertTrue(mergedWithDetailAttributes.detailLoaded());
+
+        Product mergedWithEmptyDetailAttributes = existing.mergeDetail(Product.builder()
+                .id(1L)
+                .title("Detail")
+                .saleable(true)
+                .attributes(List.of())
+                .attributeGroups(List.of())
+                .detailLoaded(true)
+                .build());
+        assertTrue(mergedWithEmptyDetailAttributes.attributes().isEmpty());
+        assertTrue(mergedWithEmptyDetailAttributes.attributeGroups().isEmpty());
+    }
+
+    @Test
+    void mergeDetailSaleabilityIsDetailAuthoritative() {
+        Product list = Product.builder().id(1L).title("List").saleable(true).detailLoaded(false).build();
+
+        Product detailNull = Product.builder().id(1L).title("Detail").detailLoaded(true).build();
+        Product mergedNull = list.mergeDetail(detailNull);
+        assertNull(mergedNull.saleable());
+        assertEquals("unknown", mergedNull.saleabilityStatus());
+
+        Product detailTrue = Product.builder().id(1L).title("Detail").saleable(true).detailLoaded(true).build();
+        assertEquals(Boolean.TRUE, list.mergeDetail(detailTrue).saleable());
+
+        Product detailFalse = Product.builder().id(1L).title("Detail").saleable(false).detailLoaded(true).build();
+        assertEquals(Boolean.FALSE, list.mergeDetail(detailFalse).saleable());
+
+        Product listFalse = Product.builder().id(1L).title("List").saleable(false).detailLoaded(false).build();
+        assertNull(listFalse.mergeDetail(detailNull).saleable());
+    }
+
+    @Test
+    void productCollectionsAreDefensivelyCopiedAndUnmodifiable() {
+        List<ProductVariant.PropertyValue> properties = new ArrayList<>();
+        properties.add(new ProductVariant.PropertyValue(
+                new ProductVariant.Property(1L, "Color"),
+                new ProductVariant.Value(2L, "Red", "red")));
+        ProductVariant variant = new ProductVariant(10L, 1, 1000L, null, "SKU", null, properties);
+        properties.clear();
+        assertEquals(1, variant.properties().size());
+        assertThrows(UnsupportedOperationException.class, () -> variant.properties().clear());
+
+        List<ProductVariant> variants = new ArrayList<>();
+        variants.add(variant);
+        List<ProductAttribute> attributes = new ArrayList<>();
+        attributes.add(new ProductAttribute("key", "value", "unit"));
+        List<ProductAttributeGroup> groups = new ArrayList<>();
+        groups.add(new ProductAttributeGroup("group", new ArrayList<>(List.of(new ProductAttribute("gk", "gv")))));
+
+        Product product = Product.builder().id(1L).title("Product")
+                .variants(variants).attributes(attributes).attributeGroups(groups).build();
+        variants.clear();
+        attributes.clear();
+        groups.clear();
+
+        assertEquals(1, product.variants().size());
+        assertEquals(1, product.attributes().size());
+        assertEquals(1, product.attributeGroups().size());
+        assertEquals("unit", product.attributes().get(0).unit());
+        assertThrows(UnsupportedOperationException.class, () -> product.variants().clear());
+        assertThrows(UnsupportedOperationException.class, () -> product.attributes().clear());
+        assertThrows(UnsupportedOperationException.class, () -> product.attributeGroups().clear());
+
+        Product minimal = Product.builder().id(2L).build();
+        assertNull(minimal.variants());
+        assertNull(minimal.attributes());
+        assertNull(minimal.attributeGroups());
+    }
+
+    @Test
+    void productAndGroupCollectionsRejectNullElements() {
+        assertThrows(NullPointerException.class, () -> Product.builder().id(1L)
+                .variants(Arrays.asList((ProductVariant) null)).build());
+        assertThrows(NullPointerException.class, () -> Product.builder().id(1L)
+                .attributes(Arrays.asList(new ProductAttribute("k", "v"), null)).build());
+        assertThrows(NullPointerException.class, () -> Product.builder().id(1L)
+                .attributeGroups(Arrays.asList((ProductAttributeGroup) null)).build());
+        assertThrows(NullPointerException.class, () -> new ProductAttributeGroup("group",
+                Arrays.asList(new ProductAttribute("k", "v"), null)));
+        assertThrows(NullPointerException.class, () -> new ProductVariant(
+                1L, 1, 1000L, null, null, null, Arrays.asList((ProductVariant.PropertyValue) null)));
+    }
+
+    @Test
+    void productAttributeUnitIsNullableAndBackwardCompatible() {
+        ProductAttribute withoutUnit = new ProductAttribute("key", "value");
+        assertNull(withoutUnit.unit());
+        ProductAttribute withUnit = new ProductAttribute("وزن", "500", "گرم");
+        assertEquals("گرم", withUnit.unit());
+        assertEquals(withoutUnit, new ProductAttribute("key", "value", null));
     }
 }

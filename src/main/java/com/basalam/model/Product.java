@@ -40,8 +40,16 @@ public record Product(
         String summary,
         String description,
         List<ProductVariant> variants,
+        List<ProductAttribute> attributes,
+        List<ProductAttributeGroup> attributeGroups,
         boolean detailLoaded
 ) {
+    public Product {
+        variants = variants == null ? null : List.copyOf(variants);
+        attributes = attributes == null ? null : List.copyOf(attributes);
+        attributeGroups = attributeGroups == null ? null : List.copyOf(attributeGroups);
+    }
+
     /**
      * Backward-compatible constructor for callers that used the original compact record shape.
      */
@@ -70,7 +78,8 @@ public record Product(
         this(id, title, price, null, null, rating, reviewCount, inventory, variantStock,
                 canAddToCart, saleable, null, null, null, null, null, imageUrl, productUrl,
                 vendorName, vendorId, categoryTitle, preparationDays, freeShipping,
-                shippingIllegalIran, shippingIllegalSameCity, summary, null, null, detailLoaded);
+                shippingIllegalIran, shippingIllegalSameCity, summary, null, null,
+                null, null, detailLoaded);
     }
 
     public boolean isOutOfStock() {
@@ -112,7 +121,9 @@ public record Product(
 
     /**
      * Merges detail fields into a compact list/search record without losing its URL/photo.
-     * Non-null detail fields enrich the existing values; null detail fields never erase known values.
+     * Non-null detail fields enrich the existing values; null detail fields never erase known values,
+     * except saleability: {@code is_saleable} is detail-authoritative, so a detail response without
+     * it leaves the merged value unknown rather than inheriting a non-authoritative list value.
      * When detail variants are present (even empty), both variants and variantStock are replaced
      * so an aggregate from the list record cannot outlive a detail variant list.
      */
@@ -128,7 +139,7 @@ public record Product(
                 d.inventory != null ? d.inventory : inventory,
                 d.variants != null ? d.variantStock : variantStock,
                 d.canAddToCart != null ? d.canAddToCart : canAddToCart,
-                d.saleable != null ? d.saleable : saleable,
+                d.saleable,
                 d.showable != null ? d.showable : showable,
                 d.available != null ? d.available : available,
                 d.published != null ? d.published : published,
@@ -146,6 +157,8 @@ public record Product(
                 d.summary != null ? d.summary : summary,
                 d.description != null ? d.description : description,
                 d.variants != null ? d.variants : variants,
+                d.attributes != null ? d.attributes : attributes,
+                d.attributeGroups != null ? d.attributeGroups : attributeGroups,
                 true
         );
     }
@@ -183,6 +196,8 @@ public record Product(
         private String summary;
         private String description;
         private List<ProductVariant> variants;
+        private List<ProductAttribute> attributes;
+        private List<ProductAttributeGroup> attributeGroups;
         private boolean detailLoaded;
 
         public Builder id(long v) { this.id = v; return this; }
@@ -213,6 +228,8 @@ public record Product(
         public Builder summary(String v) { this.summary = v; return this; }
         public Builder description(String v) { this.description = v; return this; }
         public Builder variants(List<ProductVariant> v) { this.variants = v; return this; }
+        public Builder attributes(List<ProductAttribute> v) { this.attributes = v; return this; }
+        public Builder attributeGroups(List<ProductAttributeGroup> v) { this.attributeGroups = v; return this; }
         public Builder detailLoaded(boolean v) { this.detailLoaded = v; return this; }
 
         public Product build() {
@@ -221,7 +238,7 @@ public record Product(
                     published, hasVariation, hasSelectableVariation, imageUrl, productUrl,
                     vendorName, vendorId, categoryTitle, preparationDays, freeShipping,
                     shippingIllegalIran, shippingIllegalSameCity, summary, description,
-                    variants, detailLoaded);
+                    variants, attributes, attributeGroups, detailLoaded);
         }
     }
 }

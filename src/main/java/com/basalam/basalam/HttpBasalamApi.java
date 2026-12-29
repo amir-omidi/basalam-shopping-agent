@@ -7,6 +7,8 @@ import com.basalam.model.Invoice;
 import com.basalam.model.InvoiceItem;
 import com.basalam.model.PaymentCallResult;
 import com.basalam.model.Product;
+import com.basalam.model.ProductAttribute;
+import com.basalam.model.ProductAttributeGroup;
 import com.basalam.model.ProductVariant;
 import com.basalam.model.ShippingInfo;
 import com.basalam.model.UserProfile;
@@ -720,8 +722,98 @@ public class HttpBasalamApi implements BasalamApi {
                 .summary(trim(textOrNull(node, "summary"), 500))
                 .description(trim(textOrNull(node, "description"), 2000))
                 .variants(variants)
+                .attributes(detailSource ? parseAttributes(node.path("attributes")) : null)
+                .attributeGroups(detailSource ? parseAttributeGroups(node.path("attribute_groups")) : null)
                 .detailLoaded(detailSource)
                 .build();
+    }
+
+    /**
+     * Parses documented flat attributes (core_a74ad8_NewAttributeResponse). Only detail
+     * responses carry this field; incomplete entries are skipped rather than invented.
+     */
+    private static List<ProductAttribute> parseAttributes(JsonNode attributesNode) {
+        if (attributesNode == null || !attributesNode.isArray()) {
+            return null;
+        }
+        List<ProductAttribute> out = new ArrayList<>();
+        for (JsonNode a : attributesNode) {
+            if (!a.isObject()) {
+                continue;
+            }
+            String key = trim(textOrNull(a, "key"), 120);
+            String value = trim(textOrNull(a, "value"), 300);
+            if (key == null || value == null) {
+                continue;
+            }
+            out.add(new ProductAttribute(key, value));
+        }
+        return out;
+    }
+
+    /**
+     * Parses documented attribute groups (core_a74ad8_AttributeGroupResponse /
+     * core_a74ad8_AttributeResponse). A group attribute's value is its documented
+     * {@code value}, or the titles/values of documented {@code selected_values} when
+     * {@code value} is absent. Within selected values a non-blank title is preferred,
+     * otherwise the raw {@code value} is used. Missing values are not guessed. The documented
+     * nullable {@code unit} is preserved and bounded without normalization.
+     */
+    private static List<ProductAttributeGroup> parseAttributeGroups(JsonNode groupsNode) {
+        if (groupsNode == null || !groupsNode.isArray()) {
+            return null;
+        }
+        List<ProductAttributeGroup> out = new ArrayList<>();
+        for (JsonNode group : groupsNode) {
+            if (!group.isObject()) {
+                continue;
+            }
+            String title = trim(textOrNull(group, "title"), 120);
+            JsonNode attrsNode = group.path("attributes");
+            if (title == null || !attrsNode.isArray()) {
+                continue;
+            }
+            List<ProductAttribute> attrs = new ArrayList<>();
+            for (JsonNode a : attrsNode) {
+                if (!a.isObject()) {
+                    continue;
+                }
+                String key = trim(textOrNull(a, "title"), 120);
+                String value = attributeValue(a);
+                String unit = trim(textOrNull(a, "unit"), 120);
+                if (key == null || value == null) {
+                    continue;
+                }
+                attrs.add(new ProductAttribute(key, value, unit));
+            }
+            out.add(new ProductAttributeGroup(title, attrs));
+        }
+        return out;
+    }
+
+    private static String attributeValue(JsonNode attributeNode) {
+        // Documented direct value takes precedence over selected_values.
+        String direct = trim(textOrNull(attributeNode, "value"), 300);
+        if (direct != null) {
+            return direct;
+        }
+        JsonNode selected = attributeNode.path("selected_values");
+        if (!selected.isArray()) {
+            return null;
+        }
+        List<String> parts = new ArrayList<>();
+        for (JsonNode value : selected) {
+            if (!value.isObject()) {
+                continue;
+            }
+            String title = trim(textOrNull(value, "title"), 120);
+            String raw = trim(textOrNull(value, "value"), 120);
+            String chosen = title != null ? title : raw;
+            if (chosen != null) {
+                parts.add(chosen);
+            }
+        }
+        return parts.isEmpty() ? null : trim(String.join("، ", parts), 300);
     }
 
     private static List<ProductVariant> parseVariants(JsonNode variantsNode) {
@@ -800,6 +892,7 @@ public class HttpBasalamApi implements BasalamApi {
                 .shippingIllegalIran(p.shippingIllegalIran())
                 .shippingIllegalSameCity(p.shippingIllegalSameCity()).summary(p.summary())
                 .description(p.description()).variants(p.variants())
+                .attributes(p.attributes()).attributeGroups(p.attributeGroups())
                 .detailLoaded(p.detailLoaded()).build();
     }
 

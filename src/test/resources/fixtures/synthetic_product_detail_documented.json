@@ -21,6 +21,35 @@
   "vendor": {"id": 30, "identifier": "synthetic-vendor-30", "title": "Synthetic Detail Vendor"},
   "summary": "Synthetic detail summary",
   "description": "Synthetic detail description",
+  "attributes": [
+    {"id": 11, "key": "جنس", "value": "پنبه"},
+    {"id": 12, "key": "کشور سازنده", "value": "ایران"}
+  ],
+  "attribute_groups": [
+    {
+      "title": "مشخصات",
+      "attributes": [
+        {
+          "id": 21,
+          "title": "سایز",
+          "value": "بزرگ",
+          "type": {"id": 1, "title": "متن"},
+          "selected_values": [],
+          "required": false
+        },
+        {
+          "id": 22,
+          "title": "رنگ",
+          "value": null,
+          "type": {"id": 1, "title": "متن"},
+          "selected_values": [
+            {"id": 31, "title": "آبی", "value": "blue", "attribute_id": 22}
+          ],
+          "required": false
+        }
+      ]
+    }
+  ],
   "category": {"id": 7, "title": "Synthetic Detail Category"},
   "inventory": 9,
   "net_weight": 250,

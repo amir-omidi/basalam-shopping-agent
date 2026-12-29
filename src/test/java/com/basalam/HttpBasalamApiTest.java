@@ -10,6 +10,7 @@ import com.basalam.model.CustomerOrder;
 import com.basalam.model.Invoice;
 import com.basalam.model.PaymentCallResult;
 import com.basalam.model.Product;
+import com.basalam.model.ProductAttribute;
 import com.basalam.model.ProductVariant;
 import com.basalam.model.ShippingInfo;
 import com.basalam.model.UserProfile;
@@ -630,6 +631,16 @@ class HttpBasalamApiTest {
         assertEquals("synthetic-detail", p.discount().get("label").asText());
         assertEquals("Synthetic detail summary", p.summary());
         assertEquals("Synthetic detail description", p.description());
+        assertEquals(2, p.attributes().size());
+        assertEquals("جنس", p.attributes().get(0).key());
+        assertEquals("پنبه", p.attributes().get(0).value());
+        assertEquals(1, p.attributeGroups().size());
+        assertEquals("مشخصات", p.attributeGroups().get(0).title());
+        assertEquals(2, p.attributeGroups().get(0).attributes().size());
+        assertEquals("سایز", p.attributeGroups().get(0).attributes().get(0).key());
+        assertEquals("بزرگ", p.attributeGroups().get(0).attributes().get(0).value());
+        assertEquals("رنگ", p.attributeGroups().get(0).attributes().get(1).key());
+        assertEquals("آبی", p.attributeGroups().get(0).attributes().get(1).value());
         assertEquals(4.7, p.rating());
         assertEquals(21, p.reviewCount());
         assertEquals(9, p.inventory());
@@ -713,6 +724,8 @@ class HttpBasalamApiTest {
         assertNull(missing.showable());
         assertNull(missing.available());
         assertNull(missing.hasSelectableVariation());
+        assertNull(missing.attributes());
+        assertNull(missing.attributeGroups());
 
         Product explicit = list.get(1);
         assertEquals(0L, explicit.price());
@@ -753,6 +766,221 @@ class HttpBasalamApiTest {
         assertNull(detail.variants().get(0).stock());
         assertEquals(0, detail.variants().get(1).stock());
         assertNull(detail.variantStock(), "missing variant stock makes the aggregate unknown");
+        assertNull(detail.attributes());
+        assertNull(detail.attributeGroups());
+    }
+
+    @Test
+    void detailAttributesAndGroupsSkipIncompleteEntriesAndStayDetailOnly() {
+        respond("POST", "/v1/products/search", 200, "{}");
+        respond("GET", "/v2/products", 200, """
+                {"data":[{"id":604,"title":"List with attributes","price":5000,
+                  "attributes":[{"key":"list-key","value":"list-value"}],
+                  "attribute_groups":[{"title":"list-group","attributes":[]}]}]}
+                """);
+        respond("GET", "/v1/products/605", 200, """
+                {"id":605,"title":"Malformed attributes","price":5000,
+                 "attributes":[
+                   {"key":" ","value":"ignored"},
+                   {"key":"valid","value":"  kept  "},
+                   {"key":"missing-value"},
+                   {"value":"missing-key"},
+                   "not-an-object"
+                 ],
+                 "attribute_groups":[
+                   {"title":"Valid group","attributes":[
+                     {"id":1,"title":"متریال","value":"چرم","type":null,"selected_values":[],"required":false},
+                     {"id":2,"title":"رنگ","value":null,"type":null,"selected_values":[
+                       {"id":31,"title":"آبی","value":"blue","attribute_id":2}
+                     ],"required":false},
+                     {"id":3,"title":"بدون مقدار","value":null,"type":null,"selected_values":[],"required":false},
+                     {"id":4,"title":null,"value":"ignored","type":null,"selected_values":[],"required":false}
+                   ]},
+                   {"title":null,"attributes":[]},
+                   {"title":"Missing attributes"},
+                   {"title":"Not array","attributes":"bad"}
+                 ]}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        Product list = api.searchProducts("synthetic", 1, 0).get(0);
+        assertNull(list.attributes());
+        assertNull(list.attributeGroups());
+
+        Product detail = api.getProductDetails(605);
+        assertEquals(1, detail.attributes().size());
+        assertEquals("valid", detail.attributes().get(0).key());
+        assertEquals("kept", detail.attributes().get(0).value());
+        assertEquals(1, detail.attributeGroups().size());
+        assertEquals("Valid group", detail.attributeGroups().get(0).title());
+        assertEquals(2, detail.attributeGroups().get(0).attributes().size());
+        assertEquals("متریال", detail.attributeGroups().get(0).attributes().get(0).key());
+        assertEquals("چرم", detail.attributeGroups().get(0).attributes().get(0).value());
+        assertEquals("رنگ", detail.attributeGroups().get(0).attributes().get(1).key());
+        assertEquals("آبی", detail.attributeGroups().get(0).attributes().get(1).value());
+    }
+
+    @Test
+    void searchAndListParseVariantsAndSearchParsesSelectableVariationWhileDetailOnlyFieldsStayNull() {
+        respond("POST", "/v1/products/search", 200, """
+                {"data":[{"id":611,"title":"Search product","price":5000,
+                  "summary":"search summary","description":"search description",
+                  "primary_price":6000,"discount":{"amount":1000},
+                  "variants":[{"id":1,"stock":2,"price":5000,"primary_price":6000,"sku":"S-1",
+                    "properties":[{"property":{"id":1,"title":"رنگ"},
+                      "value":{"id":2,"title":"مشکی","value":"black"}}]}],
+                  "has_selectable_variation":true,
+                  "is_saleable":true,
+                  "attributes":[{"key":"k","value":"v"}],
+                  "attribute_groups":[{"title":"g","attributes":[]}]}]}
+                """);
+        respond("GET", "/v2/products", 200, """
+                {"data":[{"id":612,"title":"List product","price":7000,
+                  "variants":[{"id":2,"stock":4,"properties":[]}],
+                  "has_selectable_variation":true,
+                  "is_saleable":true,
+                  "attributes":[{"key":"k","value":"v"}],
+                  "attribute_groups":[{"title":"g","attributes":[]}]}],
+                 "next_cursor":null}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        Product search = api.searchProducts("synthetic", 1, 0).get(0);
+        assertEquals(611L, search.id());
+        assertEquals(1, search.variants().size());
+        assertEquals(1L, search.variants().get(0).id());
+        assertEquals(2, search.variants().get(0).stock());
+        assertEquals(2, search.variantStock());
+        assertEquals("رنگ", search.variants().get(0).properties().get(0).property().title());
+        assertEquals(Boolean.TRUE, search.hasSelectableVariation());
+        assertNull(search.saleable());
+        assertNull(search.attributes());
+        assertNull(search.attributeGroups());
+        assertEquals("search summary", search.summary());
+        assertEquals("search description", search.description());
+        assertEquals(6000L, search.primaryPrice());
+        assertEquals(1000L, search.discount().get("amount").asLong());
+
+        Product list = api.listProductsByCursor("synthetic", 1, 302).products().get(0);
+        assertEquals(612L, list.id());
+        assertEquals(1, list.variants().size());
+        assertEquals(2L, list.variants().get(0).id());
+        assertEquals(4, list.variants().get(0).stock());
+        assertEquals(4, list.variantStock());
+        assertNull(list.hasSelectableVariation());
+        assertNull(list.saleable());
+        assertNull(list.attributes());
+        assertNull(list.attributeGroups());
+    }
+
+    @Test
+    void detailAttributeUnitsAndSelectedValuesPrecedenceArePreserved() {
+        respond("GET", "/v1/products/606", 200, """
+                {"id":606,"title":"Attributes with units","price":5000,
+                 "attributes":[
+                   {"id":1,"key":"جنس","value":"پنبه"},
+                   {"id":2,"key":"وزن","value":"500"}
+                 ],
+                 "attribute_groups":[
+                   {"title":"مشخصات","attributes":[
+                     {"id":11,"title":"وزن","value":"500","unit":"گرم","selected_values":[],"required":false},
+                     {"id":12,"title":"ابعاد","value":null,"unit":null,"selected_values":[
+                       {"id":101,"title":"کوچک","value":"small","attribute_id":12},
+                       {"id":102,"title":"بزرگ","value":"large","attribute_id":12}
+                     ],"required":false},
+                     {"id":13,"title":"رنگ","value":null,"selected_values":[
+                       {"id":103,"title":" ","value":"green","attribute_id":13},
+                       {"id":104,"title":"آبی","value":"blue","attribute_id":13}
+                     ],"required":false},
+                     {"id":14,"title":"جنس","value":"چرم","unit":"نوع","selected_values":[
+                       {"id":105,"title":"پارچه","value":"fabric","attribute_id":14}
+                     ],"required":false},
+                     {"id":15,"title":"بدون مقدار","value":null,"unit":"گرم","selected_values":[],"required":false}
+                   ]}
+                 ]}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        Product detail = api.getProductDetails(606);
+
+        assertEquals(2, detail.attributes().size());
+        assertNull(detail.attributes().get(0).unit());
+        assertNull(detail.attributes().get(1).unit());
+
+        assertEquals(1, detail.attributeGroups().size());
+        List<ProductAttribute> attrs = detail.attributeGroups().get(0).attributes();
+        assertEquals(4, attrs.size());
+        assertEquals("وزن", attrs.get(0).key());
+        assertEquals("500", attrs.get(0).value());
+        assertEquals("گرم", attrs.get(0).unit());
+        assertEquals("ابعاد", attrs.get(1).key());
+        assertEquals("کوچک، بزرگ", attrs.get(1).value());
+        assertNull(attrs.get(1).unit());
+        assertEquals("رنگ", attrs.get(2).key());
+        assertEquals("green، آبی", attrs.get(2).value());
+        assertNull(attrs.get(2).unit());
+        assertEquals("جنس", attrs.get(3).key());
+        assertEquals("چرم", attrs.get(3).value());
+        assertEquals("نوع", attrs.get(3).unit());
+    }
+
+    @Test
+    void detailNullEmptyAndMissingAttributesAndGroupsAreDistinguished() {
+        respond("GET", "/v1/products/607", 200, """
+                {"id":607,"title":"Null attributes","price":5000,
+                 "attributes":null,"attribute_groups":null}
+                """);
+        respond("GET", "/v1/products/608", 200, """
+                {"id":608,"title":"Empty attributes","price":5000,
+                 "attributes":[],"attribute_groups":[]}
+                """);
+        respond("GET", "/v1/products/609", 200, """
+                {"id":609,"title":"Missing attributes","price":5000}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        Product explicitNull = api.getProductDetails(607);
+        assertNull(explicitNull.attributes());
+        assertNull(explicitNull.attributeGroups());
+
+        Product explicitEmpty = api.getProductDetails(608);
+        assertNotNull(explicitEmpty.attributes());
+        assertTrue(explicitEmpty.attributes().isEmpty());
+        assertNotNull(explicitEmpty.attributeGroups());
+        assertTrue(explicitEmpty.attributeGroups().isEmpty());
+
+        Product missing = api.getProductDetails(609);
+        assertNull(missing.attributes());
+        assertNull(missing.attributeGroups());
+    }
+
+    @Test
+    void detailStringsAreBoundedAtParserLimitsWithoutPerFieldFlags() {
+        respond("GET", "/v1/products/610", 200, """
+                {"id":610,"title":"Long strings","price":5000,
+                 "summary":"%s","description":"%s",
+                 "attributes":[{"id":1,"key":"%s","value":"%s"}],
+                 "attribute_groups":[{"title":"%s","attributes":[
+                   {"id":11,"title":"%s","value":"%s","unit":"%s",
+                    "selected_values":[],"required":false}
+                 ]}]}
+                """.formatted(
+                "s".repeat(600), "d".repeat(2500),
+                "k".repeat(200), "v".repeat(400),
+                "g".repeat(200), "a".repeat(200), "b".repeat(400), "u".repeat(200)));
+        HttpBasalamApi api = api(0, 2000);
+
+        Product detail = api.getProductDetails(610);
+
+        assertEquals(500, detail.summary().length());
+        assertEquals(2000, detail.description().length());
+        assertEquals(120, detail.attributes().get(0).key().length());
+        assertEquals(300, detail.attributes().get(0).value().length());
+        assertEquals(120, detail.attributeGroups().get(0).title().length());
+        ProductAttribute grouped = detail.attributeGroups().get(0).attributes().get(0);
+        assertEquals(120, grouped.key().length());
+        assertEquals(300, grouped.value().length());
+        assertEquals(120, grouped.unit().length());
     }
 
     @Test

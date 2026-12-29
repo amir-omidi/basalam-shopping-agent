@@ -638,9 +638,23 @@ class AgentSearchTest {
         FakeBasalamApi api = new FakeBasalamApi();
         api.searchResults.add(TestData.product(1, "هدیه یک", 150_000L));
         api.searchResults.add(TestData.product(2, "هدیه دو", 180_000L));
-        FakeLlmClient llm = new FakeLlmClient((req, idx) ->
-                FakeLlmClient.toolCalls(10, 5,
-                        FakeLlmClient.call("s" + idx, "search_products", FakeLlmClient.args("q", "هدیه"))));
+        api.details.put(1L, Product.builder().id(1L).title("هدیه یک").price(150_000L)
+                .inventory(5).saleable(true).detailLoaded(true).build());
+        api.details.put(2L, Product.builder().id(2L).title("هدیه دو").price(180_000L)
+                .inventory(5).saleable(true).detailLoaded(true).build());
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> {
+            if (idx == 0) {
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("s0", "search_products", FakeLlmClient.args("q", "هدیه")));
+            }
+            if (idx == 1) {
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("d1", "get_product_details", FakeLlmClient.args("product_id", 1)),
+                        FakeLlmClient.call("d2", "get_product_details", FakeLlmClient.args("product_id", 2)));
+            }
+            return FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s" + idx, "search_products", FakeLlmClient.args("q", "هدیه")));
+        });
 
         ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
         AgentSession session = agent.newSession();
@@ -649,6 +663,7 @@ class AgentSearchTest {
         assertEquals(AgentState.PRESENT, session.state);
         assertEquals(6, session.searchRounds);
         assertEquals(6, llm.requests.size());
+        assertEquals(2, session.detailedProducts.size());
         assertEquals(2, session.recommendations.size());
         assertTrue(session.assistantMessage.contains("بهترین نتایج"));
     }
@@ -663,9 +678,22 @@ class AgentSearchTest {
         FakeBasalamApi api = new FakeBasalamApi();
         api.searchResults.add(TestData.product(1, "هدیه یک", 150_000L));
         api.searchResults.add(TestData.product(2, "هدیه دو", 180_000L));
+        api.details.put(1L, Product.builder().id(1L).title("هدیه یک").price(150_000L)
+                .inventory(5).saleable(true).detailLoaded(true).build());
+        api.details.put(2L, Product.builder().id(2L).title("هدیه دو").price(180_000L)
+                .inventory(5).saleable(true).detailLoaded(true).build());
         AtomicLong clock = new AtomicLong(0);
         FakeLlmClient llm = new FakeLlmClient((req, idx) -> {
-            clock.addAndGet(600_000_000L); // each LLM round takes 600ms
+            clock.addAndGet(400_000_000L); // each LLM round takes 400ms
+            if (idx == 0) {
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("s0", "search_products", FakeLlmClient.args("q", "هدیه")));
+            }
+            if (idx == 1) {
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("d1", "get_product_details", FakeLlmClient.args("product_id", 1)),
+                        FakeLlmClient.call("d2", "get_product_details", FakeLlmClient.args("product_id", 2)));
+            }
             return FakeLlmClient.toolCalls(10, 5,
                     FakeLlmClient.call("s" + idx, "search_products", FakeLlmClient.args("q", "هدیه")));
         });
@@ -676,8 +704,9 @@ class AgentSearchTest {
         agent.startNewRequest(session, "هدیه تا ۲۰۰ هزار تومان");
 
         assertEquals(AgentState.PRESENT, session.state);
-        assertEquals(2, session.searchRounds);
-        assertEquals(2, llm.requests.size());
+        assertEquals(3, session.searchRounds);
+        assertEquals(3, llm.requests.size());
+        assertEquals(2, session.detailedProducts.size());
         assertEquals(2, session.recommendations.size());
         assertTrue(session.progress.stream().anyMatch(p -> p.contains("بهترین نتایج")));
     }
