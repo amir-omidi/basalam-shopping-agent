@@ -52,7 +52,8 @@ class HttpBasalamApiTest {
 
     record Response(int status, String body, long delayMs) {}
 
-    record Recorded(String method, String path, String query, String auth, String body, String withOutVendor) {}
+    record Recorded(String method, String path, String query, String auth, String body,
+                    String withOutVendor, String accept, String contentType, String userAgent) {}
 
     @BeforeEach
     void startServer() throws IOException {
@@ -70,7 +71,10 @@ class HttpBasalamApiTest {
                     exchange.getRequestURI().getRawQuery(),
                     exchange.getRequestHeaders().getFirst("Authorization"),
                     body,
-                    exchange.getRequestHeaders().getFirst("with-out-vendor")));
+                    exchange.getRequestHeaders().getFirst("with-out-vendor"),
+                    exchange.getRequestHeaders().getFirst("Accept"),
+                    exchange.getRequestHeaders().getFirst("Content-Type"),
+                    exchange.getRequestHeaders().getFirst("User-Agent")));
             hits.computeIfAbsent(path, k -> new AtomicInteger()).incrementAndGet();
             Responder responder = responders.get(exchange.getRequestMethod() + " " + path);
             Response response;
@@ -163,17 +167,199 @@ class HttpBasalamApiTest {
         Recorded search = requests.get(0);
         assertEquals("POST", search.method());
         assertEquals("/v1/products/search", search.path());
+        assertNull(search.query());
         assertEquals("Bearer test-token-not-real", search.auth());
+        assertEquals("application/json", search.accept());
+        assertEquals("application/json", search.contentType());
+        assertEquals("basalam-shopping-agent/1.0", search.userAgent());
         JsonNode searchBody = Json.parse(search.body());
+        assertEquals(3, searchBody.size());
         assertEquals("فنجان", searchBody.get("q").asText());
         assertEquals(5, searchBody.get("rows").asInt());
         assertEquals(0, searchBody.get("start").asInt());
+        assertFalse(searchBody.has("filters"));
+        assertFalse(searchBody.has("spellCheck"));
 
         Recorded fallback = requests.get(1);
         assertEquals("GET", fallback.method());
         assertEquals("/v2/products", fallback.path());
-        assertTrue(fallback.query().contains("product_title="));
+        assertTrue(fallback.query().matches("product_title=[^&]+&per_page=5&sort=id:desc"));
+        assertFalse(fallback.query().contains("cursor"));
+        assertFalse(fallback.query().contains("start"));
         assertEquals("Bearer test-token-not-real", fallback.auth());
+        assertEquals("application/json", fallback.accept());
+        assertNull(fallback.contentType());
+    }
+
+    @Test
+    void searchRejectsInvalidInputsBeforeNetwork() {
+        HttpBasalamApi api = api(0, 2000);
+
+        assertThrows(IllegalArgumentException.class, () -> api.searchProducts(null, 5, 0));
+        assertThrows(IllegalArgumentException.class, () -> api.searchProducts("   ", 5, 0));
+        assertThrows(IllegalArgumentException.class, () -> api.searchProducts("x".repeat(201), 5, 0));
+        assertThrows(IllegalArgumentException.class, () -> api.searchProducts("فنجان", 0, 0));
+        assertThrows(IllegalArgumentException.class, () -> api.searchProducts("فنجان", 51, 0));
+        assertThrows(IllegalArgumentException.class, () -> api.searchProducts("فنجان", 5, -1));
+        assertThrows(IllegalArgumentException.class, () -> api.searchProducts("فنجان", 5, 1001));
+        assertTrue(requests.isEmpty());
+        assertTrue(hits.isEmpty());
+    }
+
+    @Test
+    void searchAcceptsBoundaryValuesAndSendsTrimmedQuery() {
+        respond("POST", "/v1/products/search", 200, fixture("products_search_fallback.json"));
+        HttpBasalamApi api = api(0, 2000);
+        String paddedQuery = "  " + "x".repeat(200) + "  ";
+
+        List<Product> min = api.searchProducts(paddedQuery, 1, 0);
+        List<Product> max = api.searchProducts(paddedQuery, 50, 1000);
+
+        assertEquals(1, min.size());
+        assertEquals(1, max.size());
+        assertEquals(2, requests.size());
+        JsonNode firstBody = Json.parse(requests.get(0).body());
+        assertEquals(200, firstBody.get("q").asText().length());
+        assertEquals("x".repeat(200), firstBody.get("q").asText());
+        assertEquals(1, firstBody.get("rows").asInt());
+        assertEquals(0, firstBody.get("start").asInt());
+        JsonNode secondBody = Json.parse(requests.get(1).body());
+        assertEquals(50, secondBody.get("rows").asInt());
+        assertEquals(1000, secondBody.get("start").asInt());
+        assertFalse(hits.containsKey("/v2/products"));
+    }
+
+    @Test
+    void searchMalformedJsonFailsClosedWithoutFallbackOrTokenLeak() {
+        respond("GET", "/v2/products", 200, fixture("products_search_fallback.json"));
+        HttpBasalamApi api = api(0, 2000);
+
+        for (String malformed : List.of("{not-json test-token-not-real", "")) {
+            requests.clear();
+            hits.clear();
+            respond("POST", "/v1/products/search", 200, malformed);
+            BasalamException error = assertThrows(BasalamException.class, () -> api.searchProducts("فنجان", 5, 0));
+            assertEquals(BasalamException.Kind.PARSE, error.kind());
+            assertEquals(1, requests.size());
+            assertFalse(hits.containsKey("/v2/products"));
+            assertFalse(error.getMessage().contains("test-token-not-real"));
+            assertFalse(error.getMessage().contains("not-json"));
+        }
+    }
+
+    @Test
+    void searchUnrecognizedResponsesFailClosedWithoutFallback() {
+        respond("GET", "/v2/products", 200, fixture("products_search_fallback.json"));
+        HttpBasalamApi api = api(0, 2000);
+
+        for (String body : List.of(
+                "{\"unexpected\":\"value\"}",
+                "{\"data\":\"not-an-array\"}",
+                "{\"data\":[{\"product_id\":101,\"name\":\"legacy alias\"}]}",
+                "{\"data\":[] , \"items\":\"bad\"}",
+                "null",
+                "123")) {
+            requests.clear();
+            hits.clear();
+            respond("POST", "/v1/products/search", 200, body);
+            BasalamException error = assertThrows(BasalamException.class, () -> api.searchProducts("فنجان", 5, 0));
+            assertEquals(BasalamException.Kind.PARSE, error.kind());
+            assertEquals(1, requests.size());
+            assertFalse(hits.containsKey("/v2/products"));
+            assertFalse(error.getMessage().contains("legacy alias"));
+        }
+    }
+
+    @Test
+    void searchRecognizedEmptyResponsesTriggerDocumentedFallback() {
+        respond("GET", "/v2/products", 200, "{\"data\":[]}");
+        HttpBasalamApi api = api(0, 2000);
+
+        for (String emptyBody : List.of("{}", "[]", "{\"data\":[]}", "{\"products\":[]}")) {
+            requests.clear();
+            hits.clear();
+            respond("POST", "/v1/products/search", 200, emptyBody);
+            List<Product> products = api.searchProducts("فنجان", 5, 10);
+            assertTrue(products.isEmpty());
+            assertEquals(2, requests.size());
+            assertEquals(1, hits.get("/v2/products").get());
+            Recorded fallback = requests.get(1);
+            assertTrue(fallback.query().matches("product_title=[^&]+&per_page=5&sort=id:desc"));
+            assertFalse(fallback.query().contains("cursor"));
+            assertFalse(fallback.query().contains("start"));
+        }
+    }
+
+    @Test
+    void fallbackParsesDocumentedCursorResponseAndBoundsWithoutConvertingStartToCursor() {
+        respond("GET", "/v2/products", 200, fixture("products_v2_cursor.json"));
+        HttpBasalamApi api = api(0, 2000);
+
+        for (int rows : List.of(1, 50)) {
+            requests.clear();
+            hits.clear();
+            respond("POST", "/v1/products/search", 200, "{}");
+            List<Product> products = api.searchProducts("فنجان", rows, 1000);
+            assertEquals(1, products.size());
+            Product p = products.get(0);
+            assertEquals(202L, p.id());
+            assertEquals("Cursor Product", p.title());
+            assertEquals(123_000L, p.price());
+            assertEquals("https://example.test/202-md.jpg", p.imageUrl());
+            assertEquals("Cursor Vendor", p.vendorName());
+            assertEquals("Cursor Category", p.categoryTitle());
+            assertEquals("https://basalam.com/p/202", p.productUrl());
+            assertEquals(2, requests.size());
+            Recorded fallback = requests.get(1);
+            assertTrue(fallback.query().matches("product_title=[^&]+&per_page=" + rows + "&sort=id:desc"));
+            assertFalse(fallback.query().contains("cursor"));
+            assertFalse(fallback.query().contains("start"));
+        }
+    }
+
+    @Test
+    void fallbackMalformedOrUnrecognizedResponsesFailClosed() {
+        respond("POST", "/v1/products/search", 200, "{}");
+        HttpBasalamApi api = api(0, 2000);
+
+        for (String body : List.of(
+                "{not-json test-token-not-real",
+                "",
+                "{}",
+                "{\"foo\":[]}",
+                "{\"data\":\"bad\"}",
+                "{\"data\":[{\"product_id\":1,\"name\":\"legacy alias\"}]}")) {
+            requests.clear();
+            hits.clear();
+            respond("GET", "/v2/products", 200, body);
+            BasalamException error = assertThrows(BasalamException.class, () -> api.searchProducts("فنجان", 5, 0));
+            assertEquals(BasalamException.Kind.PARSE, error.kind());
+            assertEquals(2, requests.size());
+            assertFalse(error.getMessage().contains("test-token-not-real"));
+            assertFalse(error.getMessage().contains("legacy alias"));
+        }
+    }
+
+    @Test
+    void searchHttpAndAuthErrorsDoNotTriggerFallback() {
+        respond("GET", "/v2/products", 200, fixture("products_search_fallback.json"));
+        HttpBasalamApi api = api(0, 2000);
+
+        for (int status : List.of(401, 403, 404, 422, 500)) {
+            requests.clear();
+            hits.clear();
+            respond("POST", "/v1/products/search", status,
+                    "{\"detail\":\"error test-token-not-real\"}");
+            BasalamException error = assertThrows(BasalamException.class, () -> api.searchProducts("فنجان", 5, 0));
+            BasalamException.Kind expected = status == 401 ? BasalamException.Kind.AUTH
+                    : status == 403 ? BasalamException.Kind.FORBIDDEN
+                    : BasalamException.Kind.HTTP;
+            assertEquals(expected, error.kind());
+            assertEquals(status, error.statusCode());
+            assertEquals(1, requests.size());
+            assertFalse(hits.containsKey("/v2/products"));
+            assertFalse(error.getMessage().contains("test-token-not-real"));
+        }
     }
 
     @Test

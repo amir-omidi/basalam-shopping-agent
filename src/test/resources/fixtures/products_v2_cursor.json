@@ -1,0 +1,30 @@
+{
+  "data": [
+    {
+      "id": 202,
+      "title": "Cursor Product",
+      "price": 123000,
+      "primary_price": 123000,
+      "photo": {
+        "id": 1,
+        "original": "https://example.test/202-original.jpg",
+        "xs": "https://example.test/202-xs.jpg",
+        "sm": "https://example.test/202-sm.jpg",
+        "md": "https://example.test/202-md.jpg",
+        "lg": "https://example.test/202-lg.jpg"
+      },
+      "vendor": {"id": 20, "title": "Cursor Vendor"},
+      "category": {"id": 6, "title": "Cursor Category"},
+      "inventory": 4,
+      "can_add_to_cart": true,
+      "rating": 4.2,
+      "review_count": 3,
+      "url": "https://basalam.com/p/202",
+      "summary": "Cursor summary",
+      "preparation_day": 1
+    }
+  ],
+  "next_cursor": 202,
+  "per_page": 50,
+  "result_count": 1
+}

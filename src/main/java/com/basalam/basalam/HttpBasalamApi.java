@@ -11,6 +11,7 @@ import com.basalam.model.ShippingInfo;
 import com.basalam.model.UserProfile;
 import com.basalam.model.WalletBalance;
 import com.basalam.util.Json;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
@@ -48,19 +49,56 @@ public class HttpBasalamApi implements BasalamApi {
 
     @Override
     public List<Product> searchProducts(String query, int rows, int start) {
+        String q = validateSearchQuery(query);
+        validateSearchRows(rows);
+        validateSearchStart(start);
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("q", query);
+        body.put("q", q);
         body.put("rows", rows);
         body.put("start", start);
         String raw = send("POST", "/v1/products/search", null, Json.write(body), true);
-        List<Product> products = parseProductList(parseOrNull(raw));
-        if (!products.isEmpty()) {
-            return products;
+        JsonNode root = parseStrict(raw);
+        ParsedSearch parsed = parseSearchResponse(root);
+        if (!parsed.products().isEmpty()) {
+            return parsed.products();
         }
-        // Documented fallback when the undocumented search response is empty/unrecognized.
-        String queryString = "product_title=" + urlEncode(query) + "&per_page=" + Math.min(Math.max(rows, 1), 50) + "&sort=id:desc";
+        if (!parsed.validEmpty()) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product search response");
+        }
+        // The POST response schema is undocumented. Fall back only after a valid,
+        // recognized empty response; malformed or unrecognized payloads fail closed.
+        String queryString = "product_title=" + urlEncode(q)
+                + "&per_page=" + rows
+                + "&sort=id:desc";
         String fallbackRaw = send("GET", "/v2/products", queryString, null, true);
-        return parseProductList(parseOrNull(fallbackRaw));
+        JsonNode fallbackRoot = parseStrict(fallbackRaw);
+        return parseCursorProductList(fallbackRoot);
+    }
+
+    private static String validateSearchQuery(String query) {
+        if (query == null) {
+            throw new IllegalArgumentException("query must be a non-empty string");
+        }
+        String q = query.strip();
+        if (q.isEmpty()) {
+            throw new IllegalArgumentException("query must be a non-empty string");
+        }
+        if (q.length() > 200) {
+            throw new IllegalArgumentException("query must be at most 200 characters");
+        }
+        return q;
+    }
+
+    private static void validateSearchRows(int rows) {
+        if (rows < 1 || rows > 50) {
+            throw new IllegalArgumentException("rows must be between 1 and 50");
+        }
+    }
+
+    private static void validateSearchStart(int start) {
+        if (start < 0 || start > 1000) {
+            throw new IllegalArgumentException("start must be between 0 and 1000");
+        }
     }
 
     @Override
@@ -294,6 +332,25 @@ public class HttpBasalamApi implements BasalamApi {
         }
     }
 
+    private static JsonNode parseStrict(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "Empty JSON response from Basalam");
+        }
+        try {
+            JsonNode node = Json.MAPPER.reader()
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(raw);
+            if (node == null || node.isMissingNode()) {
+                throw new BasalamException(BasalamException.Kind.PARSE, "Empty JSON response from Basalam");
+            }
+            return node;
+        } catch (IOException e) {
+            // Do not attach the Jackson exception as a cause: its message can include
+            // a snippet of the response body, which may contain sensitive data.
+            throw new BasalamException(BasalamException.Kind.PARSE, "Invalid JSON response from Basalam");
+        }
+    }
+
     private static JsonNode parseOrNull(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -305,61 +362,145 @@ public class HttpBasalamApi implements BasalamApi {
         }
     }
 
-    private static List<Product> parseProductList(JsonNode root) {
-        List<Product> out = new ArrayList<>();
-        if (root == null) {
-            return out;
+    private record ParsedSearch(List<Product> products, boolean validEmpty) {
+        static ParsedSearch products(List<Product> products) {
+            return new ParsedSearch(products, false);
         }
-        collectProducts(root, out, 0);
-        return out;
+
+        static ParsedSearch empty() {
+            return new ParsedSearch(List.of(), true);
+        }
+
+        static ParsedSearch unrecognized() {
+            return new ParsedSearch(List.of(), false);
+        }
     }
 
-    private static void collectProducts(JsonNode node, List<Product> out, int depth) {
-        if (node == null || depth > 6 || out.size() >= 200) {
+    private static final class ProductScan {
+        final List<Product> products = new ArrayList<>();
+        boolean recognizedEmpty;
+        boolean invalidContainer;
+        boolean invalidProduct;
+    }
+
+    private static ParsedSearch parseSearchResponse(JsonNode root) {
+        if (root == null || root.isNull()) {
+            return ParsedSearch.unrecognized();
+        }
+        if (root.isArray()) {
+            if (root.isEmpty()) {
+                return ParsedSearch.empty();
+            }
+            ProductScan scan = new ProductScan();
+            scanProducts(root, scan, 1);
+            return scan.products.isEmpty() ? ParsedSearch.unrecognized() : ParsedSearch.products(scan.products);
+        }
+        if (root.isObject()) {
+            if (root.isEmpty()) {
+                return ParsedSearch.empty();
+            }
+            ProductScan scan = new ProductScan();
+            scanProducts(root, scan, 0);
+            if (!scan.products.isEmpty()) {
+                return ParsedSearch.products(scan.products);
+            }
+            if (scan.recognizedEmpty && !scan.invalidContainer && !scan.invalidProduct) {
+                return ParsedSearch.empty();
+            }
+        }
+        return ParsedSearch.unrecognized();
+    }
+
+    private static void scanProducts(JsonNode node, ProductScan scan, int depth) {
+        if (node == null || depth > 6 || scan.products.size() >= 200) {
             return;
         }
         if (node.isArray()) {
+            if (node.isEmpty()) {
+                scan.recognizedEmpty = true;
+                return;
+            }
             for (JsonNode child : node) {
                 if (looksLikeProduct(child)) {
                     Product p = parseProduct(child, false);
-                    if (p != null) out.add(p);
+                    if (p != null) {
+                        scan.products.add(p);
+                    } else {
+                        scan.invalidProduct = true;
+                    }
                 } else {
-                    collectProducts(child, out, depth + 1);
+                    scanProducts(child, scan, depth + 1);
                 }
             }
             return;
         }
         if (node.isObject()) {
-            if (looksLikeProduct(node) && depth > 0) {
+            if (depth > 0 && looksLikeProduct(node)) {
                 Product p = parseProduct(node, false);
-                if (p != null) out.add(p);
+                if (p != null) {
+                    scan.products.add(p);
+                } else {
+                    scan.invalidProduct = true;
+                }
                 return;
             }
             for (String field : CONTAINER_FIELDS) {
                 if (node.has(field)) {
-                    collectProducts(node.get(field), out, depth + 1);
+                    JsonNode child = node.get(field);
+                    if (child.isArray() || child.isObject()) {
+                        if (child.isArray() && child.isEmpty()) {
+                            scan.recognizedEmpty = true;
+                        }
+                        scanProducts(child, scan, depth + 1);
+                    } else {
+                        scan.invalidContainer = true;
+                    }
                 }
             }
         }
     }
 
+    private static List<Product> parseCursorProductList(JsonNode root) {
+        if (root == null || !root.isObject()) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product list response");
+        }
+        JsonNode data = root.get("data");
+        if (data == null || !data.isArray()) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product list response");
+        }
+        if (data.isEmpty()) {
+            return List.of();
+        }
+        List<Product> out = new ArrayList<>();
+        for (JsonNode item : data) {
+            if (!looksLikeProduct(item)) {
+                continue;
+            }
+            Product p = parseProduct(item, false);
+            if (p != null) {
+                out.add(p);
+            }
+        }
+        if (out.isEmpty()) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product list response");
+        }
+        return out;
+    }
+
     private static boolean looksLikeProduct(JsonNode node) {
         if (node == null || !node.isObject()) return false;
-        boolean hasId = node.hasNonNull("id") || node.hasNonNull("product_id") || node.hasNonNull("productId");
-        boolean hasTitle = node.hasNonNull("title") || node.hasNonNull("name");
-        return hasId && hasTitle;
+        return node.hasNonNull("id") && node.hasNonNull("title");
     }
 
     private static Product parseProduct(JsonNode node, boolean detail) {
         if (node == null || !node.isObject()) {
             return null;
         }
-        long id = longField(node, "id", longField(node, "product_id", 0));
+        long id = longField(node, "id", 0);
         if (id <= 0) {
             return null;
         }
         String title = text(node, "title");
-        if (title.isBlank()) title = text(node, "name");
         JsonNode vendor = node.path("vendor");
         JsonNode category = node.path("category");
         JsonNode shippingData = node.path("shipping_data");
@@ -373,10 +514,6 @@ public class HttpBasalamApi implements BasalamApi {
             variantStock = sum;
         }
         Boolean saleable = boolField(node, "is_saleable");
-        if (saleable == null) saleable = boolField(node, "saleable");
-        if (Boolean.FALSE.equals(saleable) && detail) {
-            // keep field; filtering happens in code
-        }
         return Product.builder()
                 .id(id)
                 .title(title)
@@ -391,7 +528,7 @@ public class HttpBasalamApi implements BasalamApi {
                 .productUrl(textOrNull(node, "url"))
                 .vendorName(text(vendor, "title"))
                 .vendorId(longFieldOrNull(vendor, "id"))
-                .categoryTitle(!text(category, "title").isBlank() ? text(category, "title") : text(category, "name"))
+                .categoryTitle(text(category, "title"))
                 .preparationDays(intFieldOrNull(node, "preparation_day"))
                 .freeShipping(boolField(node, "is_free_shipping"))
                 .shippingIllegalIran(shippingData.isObject() ? boolField(shippingData, "illegal_for_iran") : null)
