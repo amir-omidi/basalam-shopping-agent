@@ -3,6 +3,8 @@ package com.basalam;
 import com.basalam.agent.AgentSession;
 import com.basalam.agent.AgentState;
 import com.basalam.agent.ShoppingAgent;
+import com.basalam.basalam.BasalamException;
+import com.basalam.basalam.ProductSearchPage;
 import com.basalam.checkout.CheckoutGateway;
 import com.basalam.checkout.PaymentAttemptLog;
 import com.basalam.checkout.PaymentService;
@@ -43,6 +45,426 @@ class AgentSearchTest {
         PaymentService paymentService = new PaymentService(config, gateway,
                 new PaymentAttemptLog(tempDir.resolve("attempts-" + System.nanoTime() + ".log")));
         return new ShoppingAgent(config, llm, api, gateway, paymentService);
+    }
+
+    @Test
+    void saleabilityIsUnknownUntilDetailConfirmsIt() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        api.searchResults.add(Product.builder().id(11).title("کالای بدون وضعیت فروش")
+                .price(100_000L).inventory(5).build());
+        api.searchResults.add(Product.builder().id(12).title("کالای قابل فروش")
+                .price(100_000L).inventory(5).build());
+        api.searchResults.add(Product.builder().id(13).title("جزئیات بدون وضعیت فروش")
+                .price(100_000L).inventory(5).build());
+        api.details.put(11L, Product.builder().id(11).title("کالای بدون وضعیت فروش")
+                .price(100_000L).inventory(5).saleable(false).detailLoaded(true).build());
+        api.details.put(12L, Product.builder().id(12).title("کالای قابل فروش")
+                .price(100_000L).inventory(5).saleable(true).detailLoaded(true).build());
+        api.details.put(13L, Product.builder().id(13).title("جزئیات بدون وضعیت فروش")
+                .price(100_000L).inventory(5).detailLoaded(true).build());
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> switch (idx) {
+            case 0 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s1", "search_products", FakeLlmClient.args("q", "هدیه")));
+            case 1 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("d1", "get_product_details", FakeLlmClient.args("product_id", 11)),
+                    FakeLlmClient.call("d2", "get_product_details", FakeLlmClient.args("product_id", 12)),
+                    FakeLlmClient.call("d3", "get_product_details", FakeLlmClient.args("product_id", 13)));
+            default -> FakeLlmClient.text("نتیجه نهایی");
+        });
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه تا ۲۰۰ هزار تومان");
+
+        JsonNode search = toolJson(session, "s1");
+        assertEquals("search", search.get("source").asText());
+        for (JsonNode p : search.get("products")) {
+            assertTrue(p.has("saleable"));
+            assertTrue(p.get("saleable").isNull());
+            assertEquals("unknown", p.get("saleability").asText());
+            assertFalse(p.has("purchasable"));
+        }
+
+        JsonNode excluded = toolJson(session, "d1");
+        assertTrue(excluded.get("excluded").asBoolean());
+        assertEquals("not saleable", excluded.get("reason").asText());
+        assertFalse(session.candidates.containsKey(11L));
+
+        JsonNode confirmed = toolJson(session, "d2");
+        assertEquals(Boolean.TRUE, confirmed.get("saleable").asBoolean());
+        assertEquals("confirmed_saleable", confirmed.get("saleability").asText());
+        assertTrue(confirmed.get("detail_loaded").asBoolean());
+        assertTrue(session.candidates.containsKey(12L));
+
+        JsonNode stillUnknown = toolJson(session, "d3");
+        assertTrue(stillUnknown.get("saleable").isNull());
+        assertEquals("unknown", stillUnknown.get("saleability").asText());
+        assertFalse(stillUnknown.has("purchasable"));
+        assertTrue(session.candidates.containsKey(13L));
+    }
+
+    @Test
+    void doesNotExecuteNewSearchAfterUniqueProductCapIsReached() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        for (long id = 1; id <= 100; id++) {
+            api.searchResults.add(TestData.product(id, "محصول " + id, 100_000L));
+        }
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> switch (idx) {
+            case 0 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s1", "search_products", FakeLlmClient.args("q", "هدیه")));
+            case 1 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s2", "search_products", FakeLlmClient.args("q", "کتاب")));
+            default -> FakeLlmClient.text("پایانی");
+        });
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه تا ۵۰۰ هزار تومان");
+
+        assertEquals(AgentState.PRESENT, session.state);
+        assertEquals(1, api.searchCalls.size());
+        assertEquals("هدیه", api.searchCalls.get(0).query());
+        JsonNode second = toolJson(session, "s2");
+        assertTrue(second.has("error"));
+        assertTrue(second.get("error").asText().contains("cap"));
+        assertEquals(100, session.seenProductIds.size());
+        assertEquals(100, session.candidates.size());
+    }
+
+    @Test
+    void searchForwardsRowsAndStartOffsets() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        api.honorRowsAndStart = true;
+        api.searchResults.add(TestData.product(1, "اول", 100_000L));
+        api.searchResults.add(TestData.product(2, "دوم", 100_000L));
+        api.searchResults.add(TestData.product(3, "سوم", 100_000L));
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> {
+            if (idx == 0) {
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("s1", "search_products",
+                                FakeLlmClient.args("q", "هدیه", "rows", 1, "start", 1)));
+            }
+            return FakeLlmClient.text("پایانی");
+        });
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه تا ۲۰۰ هزار تومان");
+
+        assertEquals(AgentState.PRESENT, session.state);
+        assertEquals(List.of(new FakeBasalamApi.SearchCall("هدیه", 1, 1)), api.searchCalls);
+        JsonNode result = toolJson(session, "s1");
+        assertEquals(1, result.get("products").size());
+        assertEquals(2L, result.get("products").get(0).get("id").asLong());
+        assertEquals(1, session.seenProductIds.size());
+    }
+
+    @Test
+    void deduplicatesAcrossQueriesAndDiscoversCategories() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        api.searchResultsByQuery.put("هدیه", List.of(
+                TestData.product(1, "کتاب هدیه", 100_000L),
+                TestData.product(2, "دفتر هدیه", 120_000L)));
+        api.searchResultsByQuery.put("کتاب", List.of(
+                TestData.product(2, "دفتر هدیه", 120_000L),
+                TestData.product(3, "کتاب داستان", 150_000L)));
+        api.categories.add(new Category(5, "کتاب و لوازم‌التحریر", List.of(
+                new Category(6, "کتاب", List.of()))));
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> switch (idx) {
+            case 0 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s1", "search_products", FakeLlmClient.args("q", "هدیه")));
+            case 1 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s2", "search_products", FakeLlmClient.args("q", "کتاب")));
+            case 2 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("c1", "list_categories", FakeLlmClient.args()));
+            default -> FakeLlmClient.text("پایانی");
+        });
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه تا ۲۰۰ هزار تومان");
+
+        assertEquals(2, api.searchCalls.size());
+        assertEquals(3, session.seenProductIds.size());
+        assertEquals(Set.of(1L, 2L, 3L), session.candidates.keySet());
+        JsonNode second = toolJson(session, "s2");
+        assertEquals(1, second.get("returned").asInt());
+        assertEquals(3L, second.get("products").get(0).get("id").asLong());
+        assertTrue(second.get("note").asText().contains("already-seen"));
+        JsonNode categories = toolJson(session, "c1");
+        assertEquals(5L, categories.get("categories").get(0).get("id").asLong());
+        assertEquals(6L, categories.get("categories").get(0).get("children").get(0).get("id").asLong());
+    }
+
+    @Test
+    void fallbackSearchReportsListingSourceWithoutFollowingNextCursor() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        api.searchFallback = true;
+        api.searchNextCursor = 302;
+        api.searchResults.add(TestData.product(21, "محصول جایگزین", 100_000L));
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> idx == 0
+                ? FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("s1", "search_products", FakeLlmClient.args("q", "هدیه")))
+                : FakeLlmClient.text("پایانی"));
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه تا ۲۰۰ هزار تومان");
+
+        assertEquals(1, api.searchCalls.size());
+        JsonNode result = toolJson(session, "s1");
+        assertEquals("listing_fallback", result.get("source").asText());
+        assertEquals(302, result.get("next_cursor").asInt());
+        assertEquals(1, result.get("returned").asInt());
+        assertEquals(21L, result.get("products").get(0).get("id").asLong());
+    }
+
+    @Test
+    void cursorPageFailureIsNotCachedAndSuccessfulRetryIsCached() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        api.cursorPages.put(101, new ProductSearchPage(
+                List.of(TestData.product(1, "کتاب", 100_000L)), null, true));
+        api.cursorErrors.put(101, new BasalamException(
+                BasalamException.Kind.HTTP, "synthetic cursor failure"));
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> switch (idx) {
+            case 0 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("c1", "search_products",
+                            FakeLlmClient.args("q", "هدیه", "cursor", 101)));
+            case 1 -> {
+                api.cursorErrors.remove(101);
+                yield FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("c2", "search_products",
+                                FakeLlmClient.args("q", "هدیه", "cursor", 101)));
+            }
+            case 2 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("c3", "search_products",
+                            FakeLlmClient.args("q", "هدیه", "cursor", 101)));
+            default -> FakeLlmClient.text("پایانی");
+        });
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه تا ۲۰۰ هزار تومان");
+
+        assertEquals(2, api.cursorCalls.size());
+        assertTrue(toolJson(session, "c1").has("error"));
+        assertFalse(toolJson(session, "c2").has("error"));
+        assertFalse(toolJson(session, "c2").has("cached"));
+        assertTrue(toolJson(session, "c3").get("cached").asBoolean());
+        assertEquals(1L, toolJson(session, "c2").get("products").get(0).get("id").asLong());
+    }
+
+    @Test
+    void cursorContinuationUsesListingPathAndExposesNextCursorToLlm() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        api.searchFallback = true;
+        api.searchNextCursor = 101;
+        api.searchResults.add(TestData.product(1, "صفحه اول", 100_000L));
+        api.cursorPages.put(101, new ProductSearchPage(
+                List.of(TestData.product(2, "صفحه دوم", 100_000L)), 202, true));
+        api.cursorPages.put(202, new ProductSearchPage(
+                List.of(TestData.product(3, "صفحه سوم", 100_000L)), null, true));
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> switch (idx) {
+            case 0 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s1", "search_products", FakeLlmClient.args("q", "هدیه")));
+            case 1 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s2", "search_products",
+                            FakeLlmClient.args("q", "هدیه", "cursor", 101)));
+            case 2 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s3", "search_products",
+                            FakeLlmClient.args("q", "هدیه", "cursor", 202)));
+            default -> FakeLlmClient.text("پایانی");
+        });
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه تا ۲۰۰ هزار تومان");
+
+        assertEquals(1, api.searchCalls.size());
+        assertEquals(2, api.cursorCalls.size());
+        assertEquals(new FakeBasalamApi.CursorCall("هدیه", 12, 101), api.cursorCalls.get(0));
+        assertEquals(new FakeBasalamApi.CursorCall("هدیه", 12, 202), api.cursorCalls.get(1));
+
+        JsonNode first = toolJson(session, "s1");
+        assertEquals("listing_fallback", first.get("source").asText());
+        assertEquals(101, first.get("next_cursor").asInt());
+        assertEquals(1L, first.get("products").get(0).get("id").asLong());
+
+        JsonNode second = toolJson(session, "s2");
+        assertEquals("listing_cursor", second.get("source").asText());
+        assertEquals(202, second.get("next_cursor").asInt());
+        assertEquals(1, second.get("returned").asInt());
+        assertEquals(2L, second.get("products").get(0).get("id").asLong());
+
+        JsonNode third = toolJson(session, "s3");
+        assertEquals("listing_cursor", third.get("source").asText());
+        assertFalse(third.has("next_cursor"));
+        assertEquals(3L, third.get("products").get(0).get("id").asLong());
+        assertEquals(Set.of(1L, 2L, 3L), session.candidates.keySet());
+    }
+
+    @Test
+    void cursorPagesDeduplicateProductsAcrossPages() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        api.searchFallback = true;
+        api.searchNextCursor = 101;
+        api.searchResults.add(TestData.product(1, "کتاب", 100_000L));
+        api.searchResults.add(TestData.product(2, "دفتر", 100_000L));
+        api.cursorPages.put(101, new ProductSearchPage(List.of(
+                TestData.product(2, "دفتر", 100_000L),
+                TestData.product(3, "مداد", 100_000L)), null, true));
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> switch (idx) {
+            case 0 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s1", "search_products", FakeLlmClient.args("q", "هدیه")));
+            case 1 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s2", "search_products",
+                            FakeLlmClient.args("q", "هدیه", "cursor", 101)));
+            default -> FakeLlmClient.text("پایانی");
+        });
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه تا ۲۰۰ هزار تومان");
+
+        assertEquals(3, session.seenProductIds.size());
+        assertEquals(Set.of(1L, 2L, 3L), session.candidates.keySet());
+        JsonNode second = toolJson(session, "s2");
+        assertEquals(1, second.get("returned").asInt());
+        assertEquals(3L, second.get("products").get(0).get("id").asLong());
+        assertTrue(second.get("note").asText().contains("already-seen"));
+    }
+
+    @Test
+    void cursorPageCacheSharesInFlightAndIsIsolatedAndResetPerSession() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        api.cursorPages.put(101, new ProductSearchPage(
+                List.of(TestData.product(1, "کتاب", 100_000L)), null, true));
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> switch (idx) {
+            case 0 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("c1", "search_products",
+                            FakeLlmClient.args("q", "هدیه", "cursor", 101)),
+                    FakeLlmClient.call("c2", "search_products",
+                            FakeLlmClient.args("q", "هدیه", "cursor", 101)));
+            case 2 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("c3", "search_products",
+                            FakeLlmClient.args("q", "هدیه", "cursor", 101)));
+            case 4 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("c4", "search_products",
+                            FakeLlmClient.args("q", "هدیه", "cursor", 101)));
+            default -> FakeLlmClient.text("پایانی");
+        });
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession first = agent.newSession();
+        agent.startNewRequest(first, "هدیه تا ۲۰۰ هزار تومان");
+
+        assertEquals(1, api.cursorCalls.size());
+        assertFalse(toolJson(first, "c1").has("error"));
+        assertTrue(toolJson(first, "c2").get("cached").asBoolean());
+        assertEquals(1L, toolJson(first, "c1").get("products").get(0).get("id").asLong());
+
+        AgentSession second = agent.newSession();
+        agent.startNewRequest(second, "هدیه تا ۲۰۰ هزار تومان");
+        assertEquals(2, api.cursorCalls.size());
+        assertFalse(toolJson(second, "c3").has("cached"));
+
+        agent.startNewRequest(first, "هدیه تا ۲۰۰ هزار تومان");
+        assertEquals(3, api.cursorCalls.size());
+        assertFalse(toolJson(first, "c4").has("cached"));
+    }
+
+    @Test
+    void capIsEnforcedAcrossCursorPagesAndBlocksNewUncachedPage() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        api.searchFallback = true;
+        api.searchNextCursor = 101;
+        for (long id = 1; id <= 60; id++) {
+            api.searchResults.add(TestData.product(id, "محصول " + id, 100_000L));
+        }
+        List<Product> secondPage = new ArrayList<>();
+        for (long id = 61; id <= 120; id++) {
+            secondPage.add(TestData.product(id, "محصول " + id, 100_000L));
+        }
+        api.cursorPages.put(101, new ProductSearchPage(secondPage, 202, true));
+        api.cursorPages.put(202, new ProductSearchPage(
+                List.of(TestData.product(121, "محصول 121", 100_000L)), null, true));
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> switch (idx) {
+            case 0 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s1", "search_products", FakeLlmClient.args("q", "هدیه")));
+            case 1 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s2", "search_products",
+                            FakeLlmClient.args("q", "هدیه", "cursor", 101)));
+            case 2 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s3", "search_products",
+                            FakeLlmClient.args("q", "هدیه", "cursor", 202)));
+            default -> FakeLlmClient.text("پایانی");
+        });
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه تا ۵۰۰ هزار تومان");
+
+        assertEquals(1, api.searchCalls.size());
+        assertEquals(1, api.cursorCalls.size());
+        assertEquals(100, session.seenProductIds.size());
+        assertEquals(100, session.candidates.size());
+        JsonNode second = toolJson(session, "s2");
+        assertEquals(100, second.get("seen_unique").asInt());
+        assertTrue(second.get("note").asText().contains("cap"));
+        JsonNode blocked = toolJson(session, "s3");
+        assertTrue(blocked.has("error"));
+        assertTrue(blocked.get("error").asText().contains("cap"));
+    }
+
+    @Test
+    void parallelSearchAndCursorPageCannotRegisterMoreThanHundredProducts() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        for (long id = 1; id <= 60; id++) {
+            api.searchResults.add(TestData.product(id, "محصول " + id, 100_000L));
+        }
+        List<Product> cursorPage = new ArrayList<>();
+        for (long id = 61; id <= 120; id++) {
+            cursorPage.add(TestData.product(id, "محصول " + id, 100_000L));
+        }
+        api.cursorPages.put(101, new ProductSearchPage(cursorPage, null, true));
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        api.searchBarrier = barrier;
+        api.cursorBarrier = barrier;
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> idx == 0
+                ? FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("s1", "search_products", FakeLlmClient.args("q", "هدیه")),
+                        FakeLlmClient.call("c1", "search_products",
+                                FakeLlmClient.args("q", "هدیه", "cursor", 101)))
+                : FakeLlmClient.text("پایانی"));
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه تا ۵۰۰ هزار تومان");
+
+        assertEquals(1, api.searchCalls.size());
+        assertEquals(1, api.cursorCalls.size());
+        assertEquals(100, session.seenProductIds.size());
+        assertEquals(100, session.candidates.size());
+        assertFalse(toolJson(session, "s1").has("error"));
+        assertFalse(toolJson(session, "c1").has("error"));
+    }
+
+    private static JsonNode toolJson(AgentSession session, String toolCallId) {
+        for (LlmMessage m : session.history) {
+            if ("tool".equals(m.role()) && toolCallId.equals(m.toolCallId())) {
+                return Json.parse(m.content());
+            }
+        }
+        throw new AssertionError("Missing tool result " + toolCallId);
     }
 
     @Test
@@ -406,7 +828,7 @@ class AgentSearchTest {
                 .llmApiKey(llmSecret)
                 .basalamToken(basalamSecret)
                 .basalamRefreshToken(refreshSecret)
-                .maxToolCallsPerRound(30)
+                .maxToolCallsPerRound(40)
                 .build();
         FakeBasalamApi api = new FakeBasalamApi();
         String h = "ه";
@@ -431,6 +853,12 @@ class AgentSearchTest {
                         FakeLlmClient.args("q", "هدیه", "start", -1)),
                 FakeLlmClient.call("bad-search-start-high", "search_products",
                         FakeLlmClient.args("q", "هدیه", "start", 1001)),
+                FakeLlmClient.call("bad-search-cursor-zero", "search_products",
+                        FakeLlmClient.args("q", "هدیه", "cursor", 0)),
+                FakeLlmClient.call("bad-search-cursor-type", "search_products",
+                        FakeLlmClient.args("q", "هدیه", "cursor", "302")),
+                FakeLlmClient.call("bad-search-cursor-start", "search_products",
+                        FakeLlmClient.args("q", "هدیه", "cursor", 302, "start", 1)),
                 FakeLlmClient.call("bad-cat-field", "list_categories",
                         FakeLlmClient.args("x", 1)),
                 FakeLlmClient.call("bad-details-missing", "get_product_details",
@@ -517,6 +945,8 @@ class AgentSearchTest {
         assertTrue(errors.contains("Persian"));
         assertTrue(errors.contains("rows must be between 1 and 50"));
         assertTrue(errors.contains("start must be between 0 and 1000"));
+        assertTrue(errors.contains("cursor must be a positive integer"));
+        assertTrue(errors.contains("cursor continuation cannot be combined with a non-zero start"));
         assertTrue(errors.contains("product_id must be a positive integer"));
         assertTrue(errors.contains("Unknown tool"));
         assertTrue(errors.contains("at most 3 products may be recommended"));

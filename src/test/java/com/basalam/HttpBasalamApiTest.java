@@ -2,6 +2,7 @@ package com.basalam;
 
 import com.basalam.basalam.BasalamException;
 import com.basalam.basalam.HttpBasalamApi;
+import com.basalam.basalam.ProductSearchPage;
 import com.basalam.config.AppConfig;
 import com.basalam.config.PriceUnit;
 import com.basalam.model.Category;
@@ -427,6 +428,190 @@ class HttpBasalamApiTest {
         assertNull(second.preparationDays());
         assertNull(second.productUrl());
         assertNull(second.imageUrl());
+    }
+
+    @Test
+    void parsesSaleableOnlyFromDocumentedDetailResponse() {
+        respond("POST", "/v1/products/search", 200, "{}");
+        respond("GET", "/v2/products", 200, """
+                {"data":[{"id":801,"title":"List with undocumented flag","price":1000,
+                  "is_saleable":true,"is_showable":true,"is_available":true}]}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        Product list = api.searchProducts("synthetic", 1, 0).get(0);
+        assertNull(list.saleable());
+        assertEquals("unknown", list.saleabilityStatus());
+
+        respond("GET", "/v1/products/801", 200, """
+                {"id":801,"title":"Detail without flag","price":1000}
+                """);
+        Product detailUnknown = api.getProductDetails(801);
+        assertNull(detailUnknown.saleable());
+        assertEquals("unknown", detailUnknown.saleabilityStatus());
+
+        respond("GET", "/v1/products/802", 200, """
+                {"id":802,"title":"Detail false","price":1000,"is_saleable":false}
+                """);
+        Product detailFalse = api.getProductDetails(802);
+        assertEquals(Boolean.FALSE, detailFalse.saleable());
+        assertEquals("confirmed_unsaleable", detailFalse.saleabilityStatus());
+
+        respond("GET", "/v1/products/803", 200, """
+                {"id":803,"title":"Detail true","price":1000,"is_saleable":true}
+                """);
+        Product detailTrue = api.getProductDetails(803);
+        assertEquals(Boolean.TRUE, detailTrue.saleable());
+        assertEquals("confirmed_saleable", detailTrue.saleabilityStatus());
+    }
+
+    @Test
+    void searchPageReturnsSearchProductsWithoutListingFallbackMetadata() {
+        respond("POST", "/v1/products/search", 200, """
+                {"data":[{"id":810,"title":"Search Product","price":5000,"is_saleable":true}]}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        ProductSearchPage page = api.searchProductsPage("کتاب", 5, 10);
+
+        assertFalse(page.fallback());
+        assertNull(page.nextCursor());
+        assertEquals(1, page.products().size());
+        assertNull(page.products().get(0).saleable());
+        assertEquals("unknown", page.products().get(0).saleabilityStatus());
+        assertEquals(1, requests.size());
+        assertEquals(0, hits.getOrDefault("/v2/products", new AtomicInteger()).get());
+    }
+
+    @Test
+    void searchPageExposesFallbackCursorAndDoesNotAutoPaginate() {
+        respond("POST", "/v1/products/search", 200, "{}");
+        respond("GET", "/v2/products", 200, fixture("synthetic_products_v2_documented.json"));
+        HttpBasalamApi api = api(0, 2000);
+
+        ProductSearchPage page = api.searchProductsPage("synthetic", 2, 500);
+
+        assertTrue(page.fallback());
+        assertEquals(302, page.nextCursor());
+        assertEquals(2, page.products().size());
+        assertEquals(2, requests.size());
+        assertEquals(1, hits.get("/v2/products").get());
+        Recorded fallback = requests.get(1);
+        assertTrue(fallback.query().matches("product_title=[^&]+&per_page=2&sort=id:desc"));
+        assertFalse(fallback.query().contains("cursor"));
+        assertFalse(fallback.query().contains("start"));
+    }
+
+    @Test
+    void fallbackParsesNullableCursorMetadataAndRejectsMalformedNextCursor() {
+        respond("POST", "/v1/products/search", 200, "{}");
+        HttpBasalamApi api = api(0, 2000);
+
+        respond("GET", "/v2/products", 200,
+                "{\"data\":null,\"next_cursor\":null,\"per_page\":10,\"result_count\":0}");
+        ProductSearchPage emptyNullData = api.searchProductsPage("فنجان", 5, 0);
+        assertTrue(emptyNullData.fallback());
+        assertTrue(emptyNullData.products().isEmpty());
+        assertNull(emptyNullData.nextCursor());
+
+        respond("GET", "/v2/products", 200, "{\"data\":[],\"next_cursor\":777}");
+        ProductSearchPage emptyWithCursor = api.searchProductsPage("فنجان", 5, 0);
+        assertTrue(emptyWithCursor.products().isEmpty());
+        assertEquals(777, emptyWithCursor.nextCursor());
+
+        for (String cursor : List.of("\"777\"", "1.5", "true", "[]", "{}", "0", "-5")) {
+            respond("GET", "/v2/products", 200,
+                    "{\"data\":[{\"id\":1,\"title\":\"x\"}],\"next_cursor\":" + cursor + "}");
+            BasalamException error = assertThrows(BasalamException.class,
+                    () -> api.searchProductsPage("فنجان", 5, 0));
+            assertEquals(BasalamException.Kind.PARSE, error.kind());
+        }
+    }
+
+    @Test
+    void cursorContinuationUsesDocumentedCursorAndPreservesListingFilters() {
+        respond("GET", "/v2/products", 200, """
+                {"data":[{"id":901,"title":"صفحه دوم","price":12000,
+                  "can_add_to_cart":true,"published":true}],
+                 "next_cursor":902,"per_page":5,"result_count":1}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        ProductSearchPage page = api.listProductsByCursor("فنجان & نعلبکی", 5, 302);
+
+        assertEquals(1, requests.size());
+        assertEquals(1, page.products().size());
+        assertEquals(901L, page.products().get(0).id());
+        assertEquals(902, page.nextCursor());
+        assertTrue(page.fallback());
+        assertFalse(hits.containsKey("/v1/products/search"));
+        Recorded request = requests.get(0);
+        assertEquals("GET", request.method());
+        assertEquals("/v2/products", request.path());
+        assertTrue(request.query().startsWith("product_title="));
+        assertTrue(request.query().contains("%20%26%20"), request.query());
+        assertTrue(request.query().contains("&per_page=5&"), request.query());
+        assertTrue(request.query().contains("&sort=id:desc&"), request.query());
+        assertTrue(request.query().endsWith("&cursor=302"), request.query());
+        assertFalse(request.query().contains("start="), request.query());
+    }
+
+    @Test
+    void cursorContinuationHandlesNullCursorFailsClosedAndValidatesBeforeNetwork() {
+        HttpBasalamApi api = api(0, 2000);
+
+        respond("GET", "/v2/products", 200, """
+                {"data":[{"id":903,"title":"آخرین صفحه","price":12000}],
+                 "next_cursor":null,"per_page":5,"result_count":1}
+                """);
+        ProductSearchPage lastPage = api.listProductsByCursor("فنجان", 5, 302);
+        assertEquals(1, lastPage.products().size());
+        assertNull(lastPage.nextCursor());
+        assertEquals(1, requests.size());
+
+        requests.clear();
+        hits.clear();
+        respond("GET", "/v2/products", 200, """
+                {"data":[{"id":904,"title":"بدلایل","price":12000}],"next_cursor":"905"}
+                """);
+        BasalamException malformed = assertThrows(BasalamException.class,
+                () -> api.listProductsByCursor("فنجان", 5, 302));
+        assertEquals(BasalamException.Kind.PARSE, malformed.kind());
+        assertEquals(1, requests.size());
+
+        requests.clear();
+        hits.clear();
+        for (int cursor : List.of(0, -1)) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> api.listProductsByCursor("فنجان", 5, cursor));
+        }
+        assertThrows(IllegalArgumentException.class, () -> api.listProductsByCursor(" ", 5, 302));
+        assertThrows(IllegalArgumentException.class, () -> api.listProductsByCursor("فنجان", 0, 302));
+        assertThrows(IllegalArgumentException.class, () -> api.listProductsByCursor("فنجان", 51, 302));
+        assertTrue(requests.isEmpty());
+        assertTrue(hits.isEmpty());
+    }
+
+    @Test
+    void listCategoriesParsesNestedDocumentedTreeAndSkipsInvalidIds() {
+        respond("GET", "/v1/categories", 200, """
+                {"data":[
+                  {"id":1,"title":"ریشه","children":[
+                    {"id":2,"title":"فرزند","children":[{"id":3,"title":"نوه"}]}
+                  ]},
+                  {"id":0,"title":"نامعتبر"}
+                ]}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        List<Category> categories = api.listCategories();
+
+        assertEquals(1, categories.size());
+        assertEquals(1L, categories.get(0).id());
+        assertEquals("ریشه", categories.get(0).title());
+        assertEquals(1, categories.get(0).children().size());
+        assertEquals(2L, categories.get(0).children().get(0).id());
+        assertEquals(3L, categories.get(0).children().get(0).children().get(0).id());
     }
 
     @Test

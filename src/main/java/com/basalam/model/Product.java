@@ -75,7 +75,9 @@ public record Product(
 
     public boolean isOutOfStock() {
         if (inventory != null && inventory <= 0) {
-            return true;
+            // A documented detail variant list can prove stock even when the aggregate
+            // inventory field is zero; without such proof, non-positive inventory is out of stock.
+            return variantStock == null || variantStock <= 0;
         }
         if (variantStock != null && variantStock <= 0) {
             return true;
@@ -88,6 +90,20 @@ public record Product(
             return true;
         }
         return Boolean.FALSE.equals(canAddToCart);
+    }
+
+    /**
+     * Explicit buyer-safe saleability state. Unknown (the field was not present in the
+     * documented source) is never conflated with confirmed saleable/purchasable.
+     */
+    public String saleabilityStatus() {
+        if (Boolean.TRUE.equals(saleable)) {
+            return "confirmed_saleable";
+        }
+        if (Boolean.FALSE.equals(saleable)) {
+            return "confirmed_unsaleable";
+        }
+        return "unknown";
     }
 
     public boolean hasPrice() {

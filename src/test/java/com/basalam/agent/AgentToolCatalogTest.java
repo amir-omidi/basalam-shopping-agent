@@ -18,6 +18,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -68,15 +69,17 @@ class AgentToolCatalogTest {
                 catalog.find("search_products").orElseThrow().definition().parameters()));
         assertFalse(searchSchema.path("additionalProperties").asBoolean());
         JsonNode searchProps = searchSchema.path("properties");
-        assertEquals(3, searchProps.size());
+        assertEquals(4, searchProps.size());
         assertTrue(searchProps.has("q"));
         assertTrue(searchProps.has("rows"));
         assertTrue(searchProps.has("start"));
+        assertTrue(searchProps.has("cursor"));
         assertFalse(searchProps.has("category"));
         assertFalse(searchProps.has("vendor"));
         assertEquals(200, searchProps.path("q").path("maxLength").asInt());
         assertEquals(12, searchProps.path("rows").path("default").asInt());
         assertEquals(0, searchProps.path("start").path("default").asInt());
+        assertEquals(1, searchProps.path("cursor").path("minimum").asInt());
 
         JsonNode categoriesSchema = Json.parse(Json.write(
                 catalog.find("list_categories").orElseThrow().definition().parameters()));
@@ -100,6 +103,7 @@ class AgentToolCatalogTest {
                         "{\"q\":\"هدیه\",\"rows\":null,\"start\":null}", config));
         assertEquals(12, defaults.rows());
         assertEquals(0, defaults.start());
+        assertNull(defaults.cursor());
 
         assertInstanceOf(ListCategories.class,
                 AgentToolArguments.validate("list_categories", "{}", config));
@@ -206,6 +210,35 @@ class AgentToolCatalogTest {
                 "{\"q\":\"هدیه\",\"start\":0}", config)).start());
         assertEquals(1000, ((Search) AgentToolArguments.validate("search_products",
                 "{\"q\":\"هدیه\",\"start\":1000}", config)).start());
+    }
+
+    @Test
+    void validatesCursorContinuationArgumentsStrictly() {
+        AppConfig config = TestData.config().build();
+
+        Search continuation = assertInstanceOf(Search.class,
+                AgentToolArguments.validate("search_products",
+                        "{\"q\":\"هدیه\",\"cursor\":302}", config));
+        assertEquals(302, continuation.cursor());
+        assertEquals(0, continuation.start());
+
+        Search zeroStart = assertInstanceOf(Search.class,
+                AgentToolArguments.validate("search_products",
+                        "{\"q\":\"هدیه\",\"cursor\":302,\"start\":0}", config));
+        assertEquals(302, zeroStart.cursor());
+
+        for (String cursor : List.of("0", "-1", "\"302\"", "302.5", "true", "[]",
+                "123456789012345678901234567890")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> AgentToolArguments.validate("search_products",
+                            "{\"q\":\"هدیه\",\"cursor\":" + cursor + "}", config));
+            assertTrue(error.getMessage().startsWith("cursor must be"), error.getMessage());
+        }
+
+        IllegalArgumentException combination = assertThrows(IllegalArgumentException.class,
+                () -> AgentToolArguments.validate("search_products",
+                        "{\"q\":\"هدیه\",\"cursor\":302,\"start\":1}", config));
+        assertTrue(combination.getMessage().contains("non-zero start"));
     }
 
     @Test

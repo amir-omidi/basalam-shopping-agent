@@ -1,5 +1,6 @@
 package com.basalam.agent;
 
+import com.basalam.basalam.ProductSearchPage;
 import com.basalam.checkout.CheckoutStart;
 import com.basalam.checkout.PaymentService;
 import com.basalam.llm.LlmMessage;
@@ -33,7 +34,7 @@ public class AgentSession {
     public final Map<Long, Product> detailedProducts = new LinkedHashMap<>();
     public final Set<Long> detailRequested = new LinkedHashSet<>();
     public final List<Recommendation> recommendations = new ArrayList<>();
-    final SessionReadCache<SessionReadCache.SearchKey, List<Product>> searchCache = new SessionReadCache<>();
+    final SessionReadCache<SessionReadCache.SearchKey, ProductSearchPage> searchCache = new SessionReadCache<>();
     final SessionReadCache<Boolean, List<Category>> categoryCache = new SessionReadCache<>();
     final SessionReadCache<Long, ShippingInfo> shippingCache = new SessionReadCache<>();
     final SessionReadCache<Long, Product> detailCache = new SessionReadCache<>();

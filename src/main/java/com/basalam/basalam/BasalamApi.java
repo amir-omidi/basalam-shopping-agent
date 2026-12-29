@@ -17,6 +17,33 @@ public interface BasalamApi {
         return searchProducts(query, rows, start);
     }
 
+    /**
+     * One bounded search page with optional fallback cursor metadata. Implementations that
+     * only support the list-returning contract remain compatible through this default.
+     */
+    default ProductSearchPage searchProductsPage(String query, int rows, int start) {
+        return new ProductSearchPage(searchProducts(query, rows, start), null, false);
+    }
+
+    default ProductSearchPage searchProductsPage(
+            String query, int rows, int start, CancellationToken cancellation) {
+        return new ProductSearchPage(searchProducts(query, rows, start, cancellation), null, false);
+    }
+
+    /**
+     * Fetches one bounded cursor-based listing page from documented {@code GET /v2/products}.
+     * {@code cursor} is the product-ID cursor from a previous {@code next_cursor}, never the
+     * search offset {@code start}.
+     */
+    default ProductSearchPage listProductsByCursor(String query, int rows, int cursor) {
+        return listProductsByCursor(query, rows, cursor, CancellationToken.none());
+    }
+
+    default ProductSearchPage listProductsByCursor(
+            String query, int rows, int cursor, CancellationToken cancellation) {
+        throw new UnsupportedOperationException("Cursor listing is not supported by this BasalamApi implementation");
+    }
+
     com.basalam.model.Product getProductDetails(long productId);
 
     default com.basalam.model.Product getProductDetails(long productId, CancellationToken cancellation) {

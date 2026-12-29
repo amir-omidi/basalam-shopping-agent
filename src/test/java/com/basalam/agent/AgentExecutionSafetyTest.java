@@ -1,6 +1,7 @@
 package com.basalam.agent;
 
 import com.basalam.basalam.BasalamException;
+import com.basalam.basalam.ProductSearchPage;
 import com.basalam.checkout.CheckoutGateway;
 import com.basalam.checkout.PaymentAttemptLog;
 import com.basalam.checkout.PaymentService;
@@ -885,6 +886,72 @@ class AgentExecutionSafetyTest {
             assertFalse(cached.scheduled());
             assertEquals(1, loads.get());
             assertEquals(List.of("a"), cached.future().get(2, TimeUnit.SECONDS));
+        } finally {
+            executor.close();
+        }
+    }
+
+    @Test
+    void cursorSearchCacheKeysDifferByCursorShareInFlightAndClearOnReset() throws Exception {
+        AgentToolExecutor executor = new AgentToolExecutor(3, 3);
+        try {
+            SessionReadCache<SessionReadCache.SearchKey, ProductSearchPage> cache =
+                    new SessionReadCache<>();
+            AtomicInteger loads = new AtomicInteger();
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch allStarted = new CountDownLatch(3);
+            CountDownLatch release = new CountDownLatch(1);
+            Supplier<ProductSearchPage> loader = () -> {
+                loads.incrementAndGet();
+                started.countDown();
+                allStarted.countDown();
+                awaitLatch(release);
+                return new ProductSearchPage(List.of(), null, true);
+            };
+            SessionReadCache.SearchKey key101 =
+                    new SessionReadCache.SearchKey("هدیه", 12, 0, 101);
+            SessionReadCache.SearchKey key202 =
+                    new SessionReadCache.SearchKey("هدیه", 12, 0, 202);
+            SessionReadCache.SearchKey initial =
+                    new SessionReadCache.SearchKey("هدیه", 12, 0, null);
+
+            SessionReadCache.Loaded<ProductSearchPage> first =
+                    cache.getOrLoad(key101, loader, p -> p, executor);
+            assertTrue(started.await(3, TimeUnit.SECONDS));
+            SessionReadCache.Loaded<ProductSearchPage> same =
+                    cache.getOrLoad(key101, loader, p -> p, executor);
+            assertTrue(same.reused());
+            assertFalse(same.scheduled());
+            assertSame(first.future(), same.future());
+
+            SessionReadCache.Loaded<ProductSearchPage> otherCursor =
+                    cache.getOrLoad(key202, loader, p -> p, executor);
+            assertFalse(otherCursor.reused());
+            assertTrue(otherCursor.scheduled());
+            SessionReadCache.Loaded<ProductSearchPage> initialPage =
+                    cache.getOrLoad(initial, loader, p -> p, executor);
+            assertFalse(initialPage.reused());
+            assertTrue(initialPage.scheduled());
+            assertTrue(allStarted.await(3, TimeUnit.SECONDS));
+            assertEquals(3, loads.get());
+
+            release.countDown();
+            first.future().get(2, TimeUnit.SECONDS);
+            otherCursor.future().get(2, TimeUnit.SECONDS);
+            initialPage.future().get(2, TimeUnit.SECONDS);
+            SessionReadCache.Loaded<ProductSearchPage> cached =
+                    cache.getOrLoad(key101, loader, p -> p, executor);
+            assertTrue(cached.reused());
+            assertNotNull(cached.future().get(2, TimeUnit.SECONDS));
+            assertEquals(3, loads.get());
+
+            cache.clear();
+            SessionReadCache.Loaded<ProductSearchPage> afterReset =
+                    cache.getOrLoad(key101, loader, p -> p, executor);
+            assertFalse(afterReset.reused());
+            assertTrue(afterReset.scheduled());
+            afterReset.future().get(2, TimeUnit.SECONDS);
+            assertEquals(4, loads.get());
         } finally {
             executor.close();
         }

@@ -21,7 +21,7 @@ public final class AgentToolArguments {
     public sealed interface Validated
             permits Search, ListCategories, ProductId, AskUser, Recommend {}
 
-    public record Search(String q, int rows, int start) implements Validated {}
+    public record Search(String q, int rows, int start, Integer cursor) implements Validated {}
 
     public record ListCategories() implements Validated {}
 
@@ -69,14 +69,18 @@ public final class AgentToolArguments {
     }
 
     private static Validated validateSearch(ObjectNode args) {
-        rejectUnknownFields(args, Set.of("q", "rows", "start"), AgentToolCatalog.SEARCH_PRODUCTS);
+        rejectUnknownFields(args, Set.of("q", "rows", "start", "cursor"), AgentToolCatalog.SEARCH_PRODUCTS);
         String q = requiredString(args, "q", 200);
         if (!containsPersianLetter(q)) {
             throw new IllegalArgumentException("search query q must be in Persian");
         }
         int rows = optionalInt(args, "rows", 12, 1, 50);
         int start = optionalInt(args, "start", 0, 0, 1000);
-        return new Search(q, rows, start);
+        Integer cursor = optionalPositiveInt(args, "cursor");
+        if (cursor != null && start != 0) {
+            throw new IllegalArgumentException("cursor continuation cannot be combined with a non-zero start");
+        }
+        return new Search(q, rows, start, cursor);
     }
 
     private static Validated validateListCategories(ObjectNode args) {
@@ -158,6 +162,21 @@ public final class AgentToolArguments {
             throw new IllegalArgumentException(field + " is too long");
         }
         return value;
+    }
+
+    private static Integer optionalPositiveInt(ObjectNode args, String field) {
+        JsonNode node = args.get(field);
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isIntegralNumber() || !node.canConvertToLong()) {
+            throw new IllegalArgumentException(field + " must be a positive integer");
+        }
+        long value = node.asLong();
+        if (value <= 0 || value > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(field + " must be a positive integer");
+        }
+        return (int) value;
     }
 
     private static int optionalInt(ObjectNode args, String field, int fallback, int min, int max) {

@@ -19,7 +19,7 @@ import java.util.function.Supplier;
  * to the underlying executor task (interrupting a running loader).
  */
 final class SessionReadCache<K, V> {
-    record SearchKey(String q, int rows, int start) {
+    record SearchKey(String q, int rows, int start, Integer cursor) {
         SearchKey {
             Objects.requireNonNull(q, "q");
         }
@@ -124,6 +124,12 @@ final class SessionReadCache<K, V> {
         synchronized (lock) {
             completed.clear();
             inFlight.clear();
+        }
+    }
+
+    boolean hasCachedOrInFlight(K key) {
+        synchronized (lock) {
+            return completed.containsKey(key) || inFlight.containsKey(key);
         }
     }
 

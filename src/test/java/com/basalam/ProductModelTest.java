@@ -277,6 +277,20 @@ class ProductModelTest {
     }
 
     @Test
+    void saleabilityStatusDistinguishesUnknownFromConfirmed() {
+        assertEquals("unknown", Product.builder().id(1).build().saleabilityStatus());
+        assertEquals("confirmed_saleable", Product.builder().id(1).saleable(true).build().saleabilityStatus());
+        assertEquals("confirmed_unsaleable", Product.builder().id(1).saleable(false).build().saleabilityStatus());
+    }
+
+    @Test
+    void detailVariantStockCanProveAvailabilityWhenAggregateInventoryIsZero() {
+        assertFalse(Product.builder().id(1).inventory(0).variantStock(3).build().isOutOfStock());
+        assertTrue(Product.builder().id(1).inventory(0).variantStock(0).build().isOutOfStock());
+        assertTrue(Product.builder().id(1).inventory(0).build().isOutOfStock());
+    }
+
+    @Test
     void existingHelperMethodsKeepTheirMeaning() {
         assertFalse(Product.builder().id(1).inventory(1).variantStock(1).build().isOutOfStock());
         assertFalse(Product.builder().id(1).build().isOutOfStock(), "missing stock is unknown, not out of stock");

@@ -33,7 +33,7 @@ public final class AgentToolCatalog {
         List<LlmTool> definitions = new ArrayList<>();
         add(byName, definitions, SEARCH_PRODUCTS, Kind.READ,
                 new LlmTool(SEARCH_PRODUCTS,
-                        "Search Basalam products. The query MUST be in Persian. Returns compact filtered product records (in-stock, within budget, deduplicated).",
+                        "Search Basalam products. The query MUST be in Persian. Returns compact filtered product records (in-stock, within budget, deduplicated). rows/start are offsets for POST /v1/products/search; an initial search without cursor may use one bounded GET /v2/products fallback page. If a tool result contains next_cursor, you may request the next listing page by calling search_products again with the same q and that cursor; cursor uses GET /v2/products only and must not be combined with a non-zero start. One call fetches at most one page. saleability is unknown until get_product_details confirms documented is_saleable; never present unknown saleability as purchasable.",
                         searchSchema()));
         add(byName, definitions, LIST_CATEGORIES, Kind.READ,
                 new LlmTool(LIST_CATEGORIES,
@@ -41,7 +41,7 @@ public final class AgentToolCatalog {
                         objectSchema(Map.of(), List.of())));
         add(byName, definitions, GET_PRODUCT_DETAILS, Kind.READ,
                 new LlmTool(GET_PRODUCT_DETAILS,
-                        "Fetch trimmed details for a product ID from the current search candidates. At most %d detail fetches per request."
+                        "Fetch trimmed details for a product ID from the current search candidates, including confirmed saleability from documented is_saleable. At most %d detail fetches per request."
                                 .formatted(config.maxDetailFetches),
                         productIdSchema()));
         add(byName, definitions, GET_SHIPPING_INFO, Kind.READ,
@@ -81,7 +81,8 @@ public final class AgentToolCatalog {
         return objectSchema(Map.of(
                 "q", Map.of("type", "string", "description", "Persian search query", "minLength", 1, "maxLength", 200),
                 "rows", Map.of("type", "integer", "minimum", 1, "maximum", 50, "default", 12),
-                "start", Map.of("type", "integer", "minimum", 0, "maximum", 1000, "default", 0)
+                "start", Map.of("type", "integer", "minimum", 0, "maximum", 1000, "default", 0),
+                "cursor", Map.of("type", "integer", "minimum", 1, "description", "Product-ID cursor from a previous listing page's next_cursor; uses GET /v2/products continuation with the same q/rows and must not be combined with a non-zero start")
         ), List.of("q"));
     }
 

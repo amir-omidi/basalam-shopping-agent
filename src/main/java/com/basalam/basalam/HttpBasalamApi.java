@@ -61,11 +61,22 @@ public class HttpBasalamApi implements BasalamApi {
 
     @Override
     public List<Product> searchProducts(String query, int rows, int start) {
-        return searchProducts(query, rows, start, CancellationToken.none());
+        return searchProductsPage(query, rows, start, CancellationToken.none()).products();
     }
 
     @Override
     public List<Product> searchProducts(String query, int rows, int start, CancellationToken cancellation) {
+        return searchProductsPage(query, rows, start, cancellation).products();
+    }
+
+    @Override
+    public ProductSearchPage searchProductsPage(String query, int rows, int start) {
+        return searchProductsPage(query, rows, start, CancellationToken.none());
+    }
+
+    @Override
+    public ProductSearchPage searchProductsPage(String query, int rows, int start,
+                                                CancellationToken cancellation) {
         CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
         String q = validateSearchQuery(query);
         validateSearchRows(rows);
@@ -78,19 +89,49 @@ public class HttpBasalamApi implements BasalamApi {
         JsonNode root = parseStrict(raw);
         ParsedSearch parsed = parseSearchResponse(root);
         if (!parsed.products().isEmpty()) {
-            return parsed.products();
+            return new ProductSearchPage(parsed.products(), null, false);
         }
         if (!parsed.validEmpty()) {
             throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product search response");
         }
         // The POST response schema is undocumented. Fall back only after a valid,
         // recognized empty response; malformed or unrecognized payloads fail closed.
+        // GET /v2/products uses a product-ID cursor, never the search offset start.
+        String queryString = listingQuery(q, rows, null);
+        String fallbackRaw = send("GET", "/v2/products", queryString, null, true, token);
+        JsonNode fallbackRoot = parseStrict(fallbackRaw);
+        return parseCursorProductPage(fallbackRoot);
+    }
+
+    @Override
+    public ProductSearchPage listProductsByCursor(String query, int rows, int cursor) {
+        return listProductsByCursor(query, rows, cursor, CancellationToken.none());
+    }
+
+    @Override
+    public ProductSearchPage listProductsByCursor(String query, int rows, int cursor,
+                                                  CancellationToken cancellation) {
+        CancellationToken token = cancellation == null ? CancellationToken.none() : cancellation;
+        String q = validateSearchQuery(query);
+        validateSearchRows(rows);
+        validateCursor(cursor);
+        String queryString = listingQuery(q, rows, cursor);
+        String raw = send("GET", "/v2/products", queryString, null, true, token);
+        JsonNode root = parseStrict(raw);
+        return parseCursorProductPage(root);
+    }
+
+    private static String listingQuery(String q, int rows, Integer cursor) {
         String queryString = "product_title=" + urlEncode(q)
                 + "&per_page=" + rows
                 + "&sort=id:desc";
-        String fallbackRaw = send("GET", "/v2/products", queryString, null, true, token);
-        JsonNode fallbackRoot = parseStrict(fallbackRaw);
-        return parseCursorProductList(fallbackRoot);
+        return cursor == null ? queryString : queryString + "&cursor=" + urlEncode(Integer.toString(cursor));
+    }
+
+    private static void validateCursor(int cursor) {
+        if (cursor <= 0) {
+            throw new IllegalArgumentException("cursor must be a positive integer");
+        }
     }
 
     private static String validateSearchQuery(String query) {
@@ -558,16 +599,24 @@ public class HttpBasalamApi implements BasalamApi {
         }
     }
 
-    private static List<Product> parseCursorProductList(JsonNode root) {
+    /**
+     * Parses one bounded {@code GET /v2/products} listing page. The returned {@code fallback}
+     * flag is true for both initial fallback and explicit cursor-continuation pages.
+     */
+    private static ProductSearchPage parseCursorProductPage(JsonNode root) {
         if (root == null || !root.isObject()) {
             throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product list response");
         }
-        JsonNode data = root.get("data");
-        if (data == null || !data.isArray()) {
+        if (!root.has("data")) {
             throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product list response");
         }
-        if (data.isEmpty()) {
-            return List.of();
+        JsonNode data = root.get("data");
+        if (data == null || !(data.isArray() || data.isNull())) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product list response");
+        }
+        Integer nextCursor = parseNextCursor(root);
+        if (data.isNull() || data.isEmpty()) {
+            return new ProductSearchPage(List.of(), nextCursor, true);
         }
         List<Product> out = new ArrayList<>();
         for (JsonNode item : data) {
@@ -582,7 +631,19 @@ public class HttpBasalamApi implements BasalamApi {
         if (out.isEmpty()) {
             throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product list response");
         }
-        return out;
+        return new ProductSearchPage(out, nextCursor, true);
+    }
+
+    private static Integer parseNextCursor(JsonNode root) {
+        JsonNode cursor = root.get("next_cursor");
+        if (cursor == null || cursor.isNull()) {
+            return null;
+        }
+        if (!cursor.isIntegralNumber() || !cursor.canConvertToInt()
+                || cursor.intValue() <= 0) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product list response");
+        }
+        return cursor.intValue();
     }
 
     private static boolean looksLikeProduct(JsonNode node) {
@@ -624,10 +685,12 @@ public class HttpBasalamApi implements BasalamApi {
                 variantStock = (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, sum));
             }
         }
-        Boolean saleable = boolField(node, "is_saleable");
         // Detail-only availability fields are not present in list/entity schemas.
+        // is_saleable is documented only on ReadProductResponse, so list/search records
+        // keep it unknown (null) even if an undocumented payload happens to include it.
         boolean listSource = source == ProductSource.LIST;
         boolean detailSource = source == ProductSource.DETAIL;
+        Boolean saleable = detailSource ? boolField(node, "is_saleable") : null;
         return Product.builder()
                 .id(id)
                 .title(title)

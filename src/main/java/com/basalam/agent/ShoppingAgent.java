@@ -1,6 +1,7 @@
 package com.basalam.agent;
 
 import com.basalam.basalam.BasalamApi;
+import com.basalam.basalam.ProductSearchPage;
 import com.basalam.checkout.CheckoutException;
 import com.basalam.checkout.CheckoutGateway;
 import com.basalam.checkout.CheckoutStart;
@@ -974,6 +975,7 @@ public class ShoppingAgent implements AutoCloseable {
                 7. Shipping cost is unknown before an order exists; never invent it.
                 8. Payment is never a tool. Never ask for personal, banking or payment data.
                 9. User-facing text and recommendation reasons must be in Persian.
+                10. Saleability is confirmed only from get_product_details (documented is_saleable). Search/list records may report saleability=unknown; never present unknown saleability as purchasable. Search rows/start are offsets for POST /v1/products/search. If a listing page returns next_cursor, you may pass it as cursor with the same q to request that GET /v2/products page; never pass start as cursor, and do not combine cursor with a non-zero start. You decide whether another page is needed; each call fetches at most one page.
 
                 Current context: budget_toman=%s; price_unit=%s; max_rounds=%d; max_detail_fetches=%d; max_recommendations=%d; ask_user_used=%s.
                 """.formatted(
@@ -1164,11 +1166,29 @@ public class ShoppingAgent implements AutoCloseable {
     private PreparedTool prepareSearch(AgentSession session, LlmToolCall call,
                                        AgentToolArguments.Search args, CancellationToken cancellation) {
         SessionReadCache.SearchKey key = new SessionReadCache.SearchKey(
-                args.q().strip(), args.rows(), args.start());
-        SessionReadCache.Loaded<List<Product>> loaded = session.searchCache.getOrLoad(
+                args.q().strip(), args.rows(), args.start(), args.cursor());
+        boolean capReached;
+        synchronized (session) {
+            capReached = session.seenProductIds.size() >= config.maxUniqueProducts;
+        }
+        if (capReached && !session.searchCache.hasCachedOrInFlight(key)) {
+            return new PreparedTool(call, AgentToolCatalog.SEARCH_PRODUCTS, args,
+                    "unique product cap of " + config.maxUniqueProducts
+                            + " reached; no further searches are executed",
+                    false, null, false);
+        }
+        SessionReadCache.Loaded<ProductSearchPage> loaded = session.searchCache.getOrLoad(
                 key,
-                () -> api.searchProducts(key.q(), key.rows(), key.start(), cancellation),
-                raw -> raw == null ? List.of() : List.copyOf(raw),
+                () -> {
+                    ProductSearchPage page = key.cursor() != null
+                            ? api.listProductsByCursor(
+                                    key.q(), key.rows(), key.cursor(), cancellation)
+                            : api.searchProductsPage(
+                                    key.q(), key.rows(), key.start(), cancellation);
+                    return page == null ? new ProductSearchPage(List.of(), null, false) : page;
+                },
+                page -> page == null ? new ProductSearchPage(List.of(), null, false)
+                        : new ProductSearchPage(page.products(), page.nextCursor(), page.fallback()),
                 toolExecutor, cancellation);
         return new PreparedTool(call, AgentToolCatalog.SEARCH_PRODUCTS, args, null,
                 true, loaded.future(), loaded.reused());
@@ -1370,8 +1390,10 @@ public class ShoppingAgent implements AutoCloseable {
         return switch (name) {
             case AgentToolCatalog.SEARCH_PRODUCTS -> {
                 AgentToolArguments.Search search = (AgentToolArguments.Search) args;
-                List<Product> products = result == null ? List.of() : (List<Product>) result;
-                yield applySearchResult(session, search.q(), products, reused);
+                ProductSearchPage page = result == null
+                        ? new ProductSearchPage(List.of(), null, false)
+                        : (ProductSearchPage) result;
+                yield applySearchResult(session, search.q(), search.cursor(), page, reused);
             }
             case AgentToolCatalog.LIST_CATEGORIES -> {
                 List<Category> categories = result == null ? List.of() : (List<Category>) result;
@@ -1396,8 +1418,9 @@ public class ShoppingAgent implements AutoCloseable {
         };
     }
 
-    private String applySearchResult(AgentSession session, String query, List<Product> rawProducts,
-                                     boolean reused) {
+    private String applySearchResult(AgentSession session, String query, Integer cursor,
+                                     ProductSearchPage page, boolean reused) {
+        List<Product> rawProducts = page.products();
         List<Product> accepted = new ArrayList<>();
         boolean capReached = false;
         boolean capAlreadyFull = session.seenProductIds.size() >= config.maxUniqueProducts;
@@ -1432,6 +1455,13 @@ public class ShoppingAgent implements AutoCloseable {
         out.put("budget_toman", session.budgetToman);
         out.put("seen_unique", session.seenProductIds.size());
         out.put("returned", products.size());
+        // page.fallback() marks any GET /v2/products listing page; explicit cursor
+        // requests are distinguished by the request's cursor before that flag is used.
+        out.put("source", cursor != null ? "listing_cursor"
+                : page.fallback() ? "listing_fallback" : "search");
+        if (page.nextCursor() != null) {
+            out.put("next_cursor", page.nextCursor());
+        }
         if (reused) {
             out.put("cached", true);
         }
@@ -1612,6 +1642,8 @@ public class ShoppingAgent implements AutoCloseable {
     private String exclusionReason(AgentSession session, Product p) {
         if (p.isOutOfStock()) return "out of stock";
         if (p.isUnsaleable()) return "not saleable";
+        if (Boolean.FALSE.equals(p.available())) return "not available";
+        if (Boolean.FALSE.equals(p.published())) return "not published";
         if (!p.hasPrice()) return "missing price";
         if (!config.priceUnit.fitsBudget(p.price(), session.budgetToman)) return "over budget";
         return null;
@@ -1636,6 +1668,8 @@ public class ShoppingAgent implements AutoCloseable {
         m.put("image_url", p.imageUrl());
         m.put("preparation_days", p.preparationDays());
         m.put("free_shipping", p.freeShipping());
+        m.put("saleable", p.saleable());
+        m.put("saleability", p.saleabilityStatus());
         return m;
     }
 
@@ -1643,7 +1677,11 @@ public class ShoppingAgent implements AutoCloseable {
         Map<String, Object> m = compactRecord(p);
         m.put("detail_loaded", p.detailLoaded());
         m.put("saleable", p.saleable());
+        m.put("saleability", p.saleabilityStatus());
         m.put("can_add_to_cart", p.canAddToCart());
+        m.put("available", p.available());
+        m.put("showable", p.showable());
+        m.put("published", p.published());
         m.put("variants_stock", p.variantStock());
         m.put("shipping_illegal_iran", p.shippingIllegalIran());
         m.put("shipping_illegal_same_city", p.shippingIllegalSameCity());
