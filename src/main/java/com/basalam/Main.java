@@ -9,8 +9,9 @@ import com.basalam.checkout.MockCheckoutGateway;
 import com.basalam.checkout.PaymentAttemptLog;
 import com.basalam.checkout.PaymentService;
 import com.basalam.config.AppConfig;
+import com.basalam.llm.FreeModelConnectivityCheck;
 import com.basalam.llm.LlmClient;
-import com.basalam.llm.OpenAiCompatibleLlmClient;
+import com.basalam.llm.LlmProviders;
 import com.basalam.probe.Phase0Probe;
 import com.basalam.web.WebServer;
 
@@ -25,6 +26,13 @@ public final class Main {
             Phase0Probe.main(new String[0]);
             return;
         }
+        if (args != null && args.length > 0 && "connectivity".equalsIgnoreCase(args[0])) {
+            boolean ok = FreeModelConnectivityCheck.run(AppConfig.fromEnv(), System.out);
+            if (!ok) {
+                System.exit(1);
+            }
+            return;
+        }
         if (args != null && args.length > 0 && ("--help".equals(args[0]) || "-h".equals(args[0]))) {
             printHelp();
             return;
@@ -34,7 +42,7 @@ public final class Main {
         printStartupWarnings(config);
 
         BasalamApi api = new HttpBasalamApi(config);
-        LlmClient llm = new OpenAiCompatibleLlmClient(config);
+        LlmClient llm = LlmProviders.create(config);
         CheckoutGateway gateway = config.mockMode()
                 ? new MockCheckoutGateway()
                 : new ManualCheckoutGateway(api, config);
@@ -56,9 +64,21 @@ public final class Main {
     }
 
     private static void printStartupWarnings(AppConfig config) {
+        System.out.println("LLM provider: " + config.llmProvider);
+        System.out.println("LLM model: " + config.llmModel);
+        System.out.println("LLM base URL: " + config.llmBaseUrl);
+        System.out.println("LLM API key (" + config.llmApiKeyEnvName() + "): "
+                + (config.llmApiKey.isBlank() ? "NOT CONFIGURED (paste key into .env)" : "configured (hidden)"));
+        if (!LlmProviders.isSupported(config.llmProvider)) {
+            System.out.println("WARNING: Unsupported LLM_PROVIDER '" + config.llmProvider
+                    + "'. Supported: freemodel, " + LlmProviders.OPENAI_COMPATIBLE);
+        }
         if (!config.llmConfigured()) {
             System.out.println("WARNING: LLM is not fully configured. Missing env vars: "
                     + String.join(", ", config.missingLlmVariables()));
+        }
+        for (String warning : config.llmValidationWarnings()) {
+            System.out.println("WARNING: " + warning);
         }
         if (config.manualMode() && config.basalamToken.isBlank()) {
             System.out.println("WARNING: BASALAM_TOKEN is not set; user endpoints (wallet, invoices, orders) will fail.");
@@ -74,11 +94,14 @@ public final class Main {
 
     private static void printHelp() {
         System.out.println("Usage:");
-        System.out.println("  java -cp ... com.basalam.Main          Start the local web UI (127.0.0.1 only)");
-        System.out.println("  java -cp ... com.basalam.Main probe    Run the Phase 0 read-only probe");
+        System.out.println("  java -cp ... com.basalam.Main                 Start the local web UI (127.0.0.1 only)");
+        System.out.println("  java -cp ... com.basalam.Main connectivity    Run the real FreeModel connectivity and tool-calling check");
+        System.out.println("  java -cp ... com.basalam.Main probe           Run the Phase 0 read-only probe");
         System.out.println();
-        System.out.println("Environment variables:");
-        System.out.println("  BASALAM_TOKEN, LLM_BASE_URL, LLM_API_KEY, LLM_MODEL");
+        System.out.println("Environment variables (also loaded from .env, real env wins):");
+        System.out.println("  LLM_PROVIDER=freemodel");
+        System.out.println("  FREEMODEL_BASE_URL=https://freemodel.in/v1, FREEMODEL_API_KEY, FREEMODEL_MODEL=glm-5.3-flash");
+        System.out.println("  BASALAM_TOKEN (or BASALAM_ACCESS_TOKEN), BASALAM_BASE_URL");
         System.out.println("  CHECKOUT_MODE=mock|manual (default manual)");
         System.out.println("  ENABLE_REAL_PAYMENT=true, MAX_PAYMENT_AMOUNT, BASALAM_PAY_DRIVER, BASALAM_PAYMENT_CALLBACK");
         System.out.println("  BASALAM_PRICE_UNIT=RIAL|TOMAN|UNKNOWN, PORT (default 8080)");

@@ -31,7 +31,7 @@ public class WebServer {
     private final ShoppingAgent agent;
     private final AppConfig config;
     private final HttpServer server;
-    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Map<String, AgentSession> sessions = new ConcurrentHashMap<>();
     private final String indexHtml;
 

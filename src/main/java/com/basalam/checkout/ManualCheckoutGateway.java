@@ -47,7 +47,8 @@ public class ManualCheckoutGateway implements CheckoutGateway {
 
     @Override
     public Invoice loadInvoiceForProduct(Product product) {
-        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService pool = Executors.newCachedThreadPool();
+        try {
             CompletableFuture<List<Invoice>> unpaidFuture = CompletableFuture.supplyAsync(api::getUnpaidInvoices, pool);
             CompletableFuture<List<Invoice>> payableFuture = CompletableFuture.supplyAsync(api::getPayableInvoices, pool);
             List<Invoice> all = new ArrayList<>();
@@ -83,6 +84,8 @@ public class ManualCheckoutGateway implements CheckoutGateway {
             throw e;
         } catch (Exception e) {
             throw new CheckoutException("خطا در خواندن فاکتورها: " + readableError(unwrap(e)), e);
+        } finally {
+            pool.shutdownNow();
         }
     }
 

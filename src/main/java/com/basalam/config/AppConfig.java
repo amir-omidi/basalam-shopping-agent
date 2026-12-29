@@ -2,14 +2,25 @@ package com.basalam.config;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
- * All configuration comes from environment variables. Secret values are never logged.
+ * All configuration comes from environment variables (with optional .env file values).
+ * Secret values are never logged.
  */
 public final class AppConfig {
+    public static final String DEFAULT_LLM_PROVIDER = "freemodel";
+    public static final String FREEMODEL_PROVIDER = "freemodel";
+    public static final String FREEMODEL_DEFAULT_BASE_URL = "https://freemodel.in/v1";
+    public static final String FREEMODEL_DEFAULT_MODEL = "glm-5.3-flash";
+
     public final String basalamBaseUrl;
     public final String basalamToken;
+    public final String basalamRefreshToken;
+    public final String llmProvider;
     public final String llmBaseUrl;
     public final String llmApiKey;
     public final String llmModel;
@@ -36,9 +47,11 @@ public final class AppConfig {
     private AppConfig(Builder b) {
         this.basalamBaseUrl = stripTrailingSlash(b.basalamBaseUrl);
         this.basalamToken = b.basalamToken;
+        this.basalamRefreshToken = b.basalamRefreshToken;
+        this.llmProvider = normalizeProvider(b.llmProvider);
         this.llmBaseUrl = stripTrailingSlash(b.llmBaseUrl);
         this.llmApiKey = b.llmApiKey;
-        this.llmModel = b.llmModel;
+        this.llmModel = b.llmModel == null ? "" : b.llmModel.trim();
         this.enableRealPayment = b.enableRealPayment;
         this.maxPaymentAmountToman = b.maxPaymentAmountToman;
         this.priceUnit = b.priceUnit;
@@ -61,31 +74,65 @@ public final class AppConfig {
     }
 
     public static AppConfig fromEnv() {
+        Map<String, String> values = new LinkedHashMap<>(DotEnv.load(Path.of(".env")));
+        // Real environment variables win over .env values.
+        values.putAll(System.getenv());
+        return fromEnv(values);
+    }
+
+    /**
+     * Builds configuration from an explicit variable map. Useful for tests and provider selection.
+     */
+    public static AppConfig fromEnv(Map<String, String> env) {
+        Map<String, String> vars = env == null ? Map.of() : env;
+        String provider = normalizeProvider(value(vars, "LLM_PROVIDER", DEFAULT_LLM_PROVIDER));
+
+        String llmBaseUrl;
+        String llmApiKey;
+        String llmModel;
+        if (FREEMODEL_PROVIDER.equals(provider)) {
+            llmBaseUrl = valueOrDefault(vars, "FREEMODEL_BASE_URL", FREEMODEL_DEFAULT_BASE_URL);
+            llmApiKey = value(vars, "FREEMODEL_API_KEY", "").trim();
+            llmModel = valueOrDefault(vars, "FREEMODEL_MODEL", FREEMODEL_DEFAULT_MODEL);
+        } else {
+            // Other OpenAI-compatible providers remain possible through configuration.
+            llmBaseUrl = value(vars, "LLM_BASE_URL", "");
+            llmApiKey = value(vars, "LLM_API_KEY", "").trim();
+            llmModel = value(vars, "LLM_MODEL", "");
+        }
+
+        String basalamToken = value(vars, "BASALAM_TOKEN", "");
+        if (basalamToken.isBlank()) {
+            basalamToken = value(vars, "BASALAM_ACCESS_TOKEN", "");
+        }
+
         return new Builder()
-                .basalamBaseUrl(env("BASALAM_BASE_URL", "https://openapi.basalam.com"))
-                .basalamToken(env("BASALAM_TOKEN", ""))
-                .llmBaseUrl(env("LLM_BASE_URL", ""))
-                .llmApiKey(env("LLM_API_KEY", ""))
-                .llmModel(env("LLM_MODEL", ""))
-                .enableRealPayment(boolEnv("ENABLE_REAL_PAYMENT", false))
-                .maxPaymentAmountToman(longEnv("MAX_PAYMENT_AMOUNT", 0))
-                .priceUnit(PriceUnit.parse(env("BASALAM_PRICE_UNIT", "UNKNOWN")))
-                .checkoutMode(env("CHECKOUT_MODE", "manual").trim().toLowerCase())
-                .payDriver(env("BASALAM_PAY_DRIVER", "").trim())
-                .paymentCallback(env("BASALAM_PAYMENT_CALLBACK", "").trim())
-                .port(intEnv("PORT", 8080))
-                .maxLlmRounds(intEnv("MAX_LLM_ROUNDS", 6))
-                .maxUniqueProducts(intEnv("MAX_UNIQUE_PRODUCTS", 100))
-                .compactRecordsLimit(intEnv("COMPACT_RECORDS_LIMIT", 20))
-                .maxDetailFetches(intEnv("MAX_DETAIL_FETCHES", 5))
-                .maxRecommendations(intEnv("MAX_RECOMMENDATIONS", 3))
-                .softDeadlineMs(longEnv("SEARCH_SOFT_DEADLINE_MS", 45_000))
-                .hardDeadlineMs(longEnv("SEARCH_HARD_DEADLINE_MS", 90_000))
-                .llmTimeoutMs(longEnv("LLM_TIMEOUT_MS", 60_000))
-                .httpConnectTimeoutMs(intEnv("HTTP_CONNECT_TIMEOUT_MS", 10_000))
-                .httpRequestTimeoutMs(intEnv("HTTP_REQUEST_TIMEOUT_MS", 20_000))
-                .httpMaxRetries(intEnv("HTTP_MAX_RETRIES", 2))
-                .paymentLogPath(env("PAYMENT_LOG_PATH", "payment-attempts.log"))
+                .basalamBaseUrl(value(vars, "BASALAM_BASE_URL", "https://openapi.basalam.com"))
+                .basalamToken(basalamToken)
+                .basalamRefreshToken(value(vars, "BASALAM_REFRESH_TOKEN", ""))
+                .llmProvider(provider)
+                .llmBaseUrl(llmBaseUrl)
+                .llmApiKey(llmApiKey)
+                .llmModel(llmModel)
+                .enableRealPayment(boolEnv(vars, "ENABLE_REAL_PAYMENT", false))
+                .maxPaymentAmountToman(longEnv(vars, "MAX_PAYMENT_AMOUNT", 0))
+                .priceUnit(PriceUnit.parse(value(vars, "BASALAM_PRICE_UNIT", "UNKNOWN")))
+                .checkoutMode(value(vars, "CHECKOUT_MODE", "manual").trim().toLowerCase(Locale.ROOT))
+                .payDriver(value(vars, "BASALAM_PAY_DRIVER", "").trim())
+                .paymentCallback(value(vars, "BASALAM_PAYMENT_CALLBACK", "").trim())
+                .port(intEnv(vars, "PORT", 8080))
+                .maxLlmRounds(intEnv(vars, "MAX_LLM_ROUNDS", 6))
+                .maxUniqueProducts(intEnv(vars, "MAX_UNIQUE_PRODUCTS", 100))
+                .compactRecordsLimit(intEnv(vars, "COMPACT_RECORDS_LIMIT", 20))
+                .maxDetailFetches(intEnv(vars, "MAX_DETAIL_FETCHES", 5))
+                .maxRecommendations(intEnv(vars, "MAX_RECOMMENDATIONS", 3))
+                .softDeadlineMs(longEnv(vars, "SEARCH_SOFT_DEADLINE_MS", 45_000))
+                .hardDeadlineMs(longEnv(vars, "SEARCH_HARD_DEADLINE_MS", 90_000))
+                .llmTimeoutMs(longEnv(vars, "LLM_TIMEOUT_MS", 60_000))
+                .httpConnectTimeoutMs(intEnv(vars, "HTTP_CONNECT_TIMEOUT_MS", 10_000))
+                .httpRequestTimeoutMs(intEnv(vars, "HTTP_REQUEST_TIMEOUT_MS", 20_000))
+                .httpMaxRetries(intEnv(vars, "HTTP_MAX_RETRIES", 2))
+                .paymentLogPath(value(vars, "PAYMENT_LOG_PATH", "payment-attempts.log"))
                 .build();
     }
 
@@ -101,12 +148,38 @@ public final class AppConfig {
         return !llmBaseUrl.isBlank() && !llmApiKey.isBlank() && !llmModel.isBlank();
     }
 
+    public String llmApiKeyEnvName() {
+        return FREEMODEL_PROVIDER.equals(llmProvider) ? "FREEMODEL_API_KEY" : "LLM_API_KEY";
+    }
+
+    public String llmBaseUrlEnvName() {
+        return FREEMODEL_PROVIDER.equals(llmProvider) ? "FREEMODEL_BASE_URL" : "LLM_BASE_URL";
+    }
+
+    public String llmModelEnvName() {
+        return FREEMODEL_PROVIDER.equals(llmProvider) ? "FREEMODEL_MODEL" : "LLM_MODEL";
+    }
+
     public List<String> missingLlmVariables() {
         List<String> missing = new ArrayList<>();
-        if (llmBaseUrl.isBlank()) missing.add("LLM_BASE_URL");
-        if (llmApiKey.isBlank()) missing.add("LLM_API_KEY");
-        if (llmModel.isBlank()) missing.add("LLM_MODEL");
+        if (llmBaseUrl.isBlank()) missing.add(llmBaseUrlEnvName());
+        if (llmApiKey.isBlank()) missing.add(llmApiKeyEnvName());
+        if (llmModel.isBlank()) missing.add(llmModelEnvName());
         return missing;
+    }
+
+    /**
+     * Static validation only; no network calls are made during startup.
+     */
+    public List<String> llmValidationWarnings() {
+        List<String> warnings = new ArrayList<>();
+        if (FREEMODEL_PROVIDER.equals(llmProvider) && !llmApiKey.isBlank() && !llmApiKey.startsWith("fm_")) {
+            warnings.add("FREEMODEL_API_KEY does not have the expected FreeModel 'fm_' prefix; connectivity is not verified at startup.");
+        }
+        if (llmApiKey.indexOf(' ') >= 0 || llmApiKey.indexOf('\t') >= 0 || llmApiKey.indexOf('\n') >= 0) {
+            warnings.add(llmApiKeyEnvName() + " contains whitespace; check the value in .env.");
+        }
+        return warnings;
     }
 
     public boolean realPaymentReady() {
@@ -128,9 +201,15 @@ public final class AppConfig {
     @Override
     public String toString() {
         return "AppConfig{basalamBaseUrl='" + basalamBaseUrl + "', basalamToken=[REDACTED], " +
-                "llmBaseUrl='" + llmBaseUrl + "', llmApiKey=[REDACTED], llmModel='" + llmModel + "', " +
+                "llmProvider='" + llmProvider + "', llmBaseUrl='" + llmBaseUrl + "', " +
+                "llmApiKey=[REDACTED], llmModel='" + llmModel + "', " +
                 "enableRealPayment=" + enableRealPayment + ", priceUnit=" + priceUnit +
                 ", checkoutMode='" + checkoutMode + "', port=" + port + "}";
+    }
+
+    private static String normalizeProvider(String provider) {
+        String p = provider == null ? "" : provider.trim().toLowerCase(Locale.ROOT);
+        return p.isBlank() ? DEFAULT_LLM_PROVIDER : p;
     }
 
     private static String stripTrailingSlash(String value) {
@@ -141,19 +220,25 @@ public final class AppConfig {
         return v;
     }
 
-    private static String env(String name, String fallback) {
-        String v = System.getenv(name);
-        return v == null ? fallback : v;
+    private static String value(Map<String, String> env, String name, String fallback) {
+        String v = env.get(name);
+        return v == null ? fallback : v.trim();
     }
 
-    private static boolean boolEnv(String name, boolean fallback) {
-        String v = System.getenv(name);
+    private static String valueOrDefault(Map<String, String> env, String name, String fallback) {
+        String v = env.get(name);
+        if (v == null || v.isBlank()) return fallback;
+        return v.trim();
+    }
+
+    private static boolean boolEnv(Map<String, String> env, String name, boolean fallback) {
+        String v = env.get(name);
         if (v == null || v.isBlank()) return fallback;
         return v.trim().equalsIgnoreCase("true") || v.trim().equals("1");
     }
 
-    private static int intEnv(String name, int fallback) {
-        String v = System.getenv(name);
+    private static int intEnv(Map<String, String> env, String name, int fallback) {
+        String v = env.get(name);
         if (v == null || v.isBlank()) return fallback;
         try {
             return Integer.parseInt(v.trim());
@@ -162,8 +247,8 @@ public final class AppConfig {
         }
     }
 
-    private static long longEnv(String name, long fallback) {
-        String v = System.getenv(name);
+    private static long longEnv(Map<String, String> env, String name, long fallback) {
+        String v = env.get(name);
         if (v == null || v.isBlank()) return fallback;
         try {
             return Long.parseLong(v.trim());
@@ -175,6 +260,8 @@ public final class AppConfig {
     public static final class Builder {
         private String basalamBaseUrl = "https://openapi.basalam.com";
         private String basalamToken = "";
+        private String basalamRefreshToken = "";
+        private String llmProvider = DEFAULT_LLM_PROVIDER;
         private String llmBaseUrl = "";
         private String llmApiKey = "";
         private String llmModel = "";
@@ -200,6 +287,8 @@ public final class AppConfig {
 
         public Builder basalamBaseUrl(String v) { this.basalamBaseUrl = v; return this; }
         public Builder basalamToken(String v) { this.basalamToken = v; return this; }
+        public Builder basalamRefreshToken(String v) { this.basalamRefreshToken = v; return this; }
+        public Builder llmProvider(String v) { this.llmProvider = v; return this; }
         public Builder llmBaseUrl(String v) { this.llmBaseUrl = v; return this; }
         public Builder llmApiKey(String v) { this.llmApiKey = v; return this; }
         public Builder llmModel(String v) { this.llmModel = v; return this; }

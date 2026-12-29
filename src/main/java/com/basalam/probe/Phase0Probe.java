@@ -8,7 +8,7 @@ import com.basalam.llm.LlmRequest;
 import com.basalam.llm.LlmResponse;
 import com.basalam.llm.LlmTool;
 import com.basalam.llm.LlmToolCall;
-import com.basalam.llm.OpenAiCompatibleLlmClient;
+import com.basalam.llm.LlmProviders;
 import com.basalam.util.Json;
 import com.basalam.util.Redactor;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -186,11 +186,12 @@ public final class Phase0Probe {
 
     private LlmProbe probeLlm() {
         if (!config.llmConfigured()) {
-            return new LlmProbe("not_verified", "LLM_BASE_URL / LLM_API_KEY / LLM_MODEL are not all set.", 0, null);
+            return new LlmProbe("not_verified",
+                    "LLM is not fully configured. Missing: " + String.join(", ", config.missingLlmVariables()), 0, null);
         }
         long start = System.nanoTime();
         try {
-            LlmClient client = new OpenAiCompatibleLlmClient(config);
+            LlmClient client = LlmProviders.create(config);
             LlmTool tool = new LlmTool("probe_echo",
                     "Probe tool. Call it with value 'ok' when asked.",
                     Map.of("type", "object",

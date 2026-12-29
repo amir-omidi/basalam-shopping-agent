@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
@@ -20,14 +21,21 @@ import java.util.Map;
 /**
  * OpenAI-compatible /chat/completions client with tool calling.
  * The API key is only sent in the Authorization header and is never logged or sent to the model.
+ * Provider-specific clients (e.g. FreeModelLlmClient) extend this class.
  */
 public class OpenAiCompatibleLlmClient implements LlmClient {
-    private final AppConfig config;
+    protected final AppConfig config;
     private final HttpClient http;
     private final URI endpoint;
+    private final String providerName;
 
     public OpenAiCompatibleLlmClient(AppConfig config) {
+        this(config, "LLM");
+    }
+
+    protected OpenAiCompatibleLlmClient(AppConfig config, String providerName) {
         this.config = config;
+        this.providerName = providerName == null || providerName.isBlank() ? "LLM" : providerName;
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(config.httpConnectTimeoutMs))
                 .build();
@@ -56,7 +64,10 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         body.put("messages", serializeMessages(request.messages()));
         if (!request.tools().isEmpty()) {
             body.put("tools", serializeTools(request.tools()));
-            body.put("tool_choice", "auto");
+            body.put("tool_choice", request.toolChoice() == null ? "auto" : request.toolChoice());
+        }
+        if (request.responseFormat() != null && !request.responseFormat().isEmpty()) {
+            body.put("response_format", request.responseFormat());
         }
         HttpRequest httpRequest = HttpRequest.newBuilder(endpoint)
                 .timeout(Duration.ofMillis(config.llmTimeoutMs))
@@ -69,17 +80,92 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             HttpResponse<String> response = http.send(httpRequest, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             int status = response.statusCode();
             if (status < 200 || status >= 300) {
-                throw new LlmException(status, "LLM HTTP " + status, null);
+                throw parseHttpError(status, response);
             }
             return parseResponse(response.body());
+        } catch (HttpConnectTimeoutException e) {
+            throw new LlmException(0, "connection_timeout", providerName + " connection timed out", e);
         } catch (HttpTimeoutException e) {
-            throw new LlmException("LLM request timed out", e);
+            throw new LlmException(0, "timeout", providerName + " request timed out", e);
         } catch (IOException e) {
-            throw new LlmException("LLM network error", e);
+            throw new LlmException(0, "network_error", providerName + " network error: " + sanitize(e.getMessage(), config.llmApiKey), e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new LlmException("LLM request interrupted", e);
+            throw new LlmException(0, "interrupted", providerName + " request interrupted", e);
         }
+    }
+
+    private LlmException parseHttpError(int status, HttpResponse<String> response) {
+        String raw = response.body() == null ? "" : response.body();
+        String errorType = "";
+        String errorCode = "";
+        String detail = "";
+        try {
+            JsonNode root = Json.MAPPER.readTree(raw);
+            if (root != null) {
+                JsonNode err = root.path("error");
+                if (err.isObject()) {
+                    errorType = err.path("type").asText("");
+                    errorCode = err.path("code").asText("");
+                    detail = err.path("message").asText("");
+                } else if (err.isTextual()) {
+                    detail = err.asText();
+                }
+                if (detail.isBlank() && root.hasNonNull("message")) {
+                    detail = root.get("message").asText("");
+                }
+            }
+        } catch (IOException ignored) {
+            detail = raw.trim();
+        }
+        if (detail.isBlank()) {
+            detail = raw.trim();
+        }
+        detail = sanitize(detail, config.llmApiKey);
+        if (detail.length() > 500) {
+            detail = detail.substring(0, 500) + "...";
+        }
+        String code = errorCode.isBlank() ? defaultErrorCode(status) : errorCode;
+        String retryAfter = response.headers().firstValue("retry-after").orElse("");
+        StringBuilder message = new StringBuilder();
+        message.append(providerName).append(" HTTP ").append(status)
+                .append(" [").append(friendlyCategory(status)).append("]");
+        if (!code.isBlank()) message.append(" code=").append(code);
+        if (!errorType.isBlank()) message.append(" type=").append(errorType);
+        if (!detail.isBlank()) message.append(": ").append(detail);
+        if (!retryAfter.isBlank()) message.append(" (retry-after=").append(retryAfter).append(")");
+        return new LlmException(status, code, message.toString(), null);
+    }
+
+    private static String friendlyCategory(int status) {
+        if (status == 401) return "authentication failed";
+        if (status == 402) return "free-plan tokens or quota exhausted";
+        if (status == 403) return "permission or scope denied";
+        if (status == 404) return "model or resource not found";
+        if (status == 429) return "rate limit exceeded";
+        if (status >= 500) return "provider server error";
+        return "request failed";
+    }
+
+    private static String defaultErrorCode(int status) {
+        if (status == 401) return "authentication_error";
+        if (status == 402) return "tokens_exhausted";
+        if (status == 403) return "permission_error";
+        if (status == 404) return "model_not_found";
+        if (status == 429) return "rate_limit_exceeded";
+        if (status >= 500) return "provider_error";
+        return "http_error";
+    }
+
+    private static String sanitize(String value, String apiKey) {
+        if (value == null) return "";
+        String out = value;
+        if (apiKey != null && !apiKey.isBlank()) {
+            out = out.replace(apiKey, "[REDACTED]");
+        }
+        out = out.replaceAll("(?i)Bearer\\s+\\S+", "Bearer [REDACTED]");
+        out = out.replace('\n', ' ').replace('\r', ' ').strip();
+        return out;
     }
 
     private static List<Map<String, Object>> serializeMessages(List<LlmMessage> messages) {
@@ -130,6 +216,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     private static LlmResponse parseResponse(String raw) {
         try {
             JsonNode root = Json.MAPPER.readTree(raw);
+            if (root == null) {
+                throw new LlmException("LLM response is empty");
+            }
             JsonNode choices = root.path("choices");
             if (!choices.isArray() || choices.isEmpty()) {
                 throw new LlmException("LLM response has no choices");
@@ -144,9 +233,19 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                     JsonNode fn = tc.path("function");
                     String name = fn.path("name").asText("");
                     JsonNode argsNode = fn.path("arguments");
-                    String args = argsNode.isTextual() ? argsNode.asText() : Json.write(argsNode);
+                    String args;
+                    if (argsNode.isTextual()) {
+                        args = argsNode.asText();
+                    } else if (argsNode.isMissingNode() || argsNode.isNull()) {
+                        args = "{}";
+                    } else {
+                        args = Json.write(argsNode);
+                    }
+                    if (args == null || args.isBlank()) {
+                        args = "{}";
+                    }
                     if (!name.isBlank()) {
-                        calls.add(new LlmToolCall(id.isBlank() ? "call_" + calls.size() : id, name, args == null ? "{}" : args));
+                        calls.add(new LlmToolCall(id.isBlank() ? "call_" + calls.size() : id, name, args));
                     }
                 }
             }

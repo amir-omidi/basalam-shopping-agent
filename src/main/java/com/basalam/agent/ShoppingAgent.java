@@ -481,7 +481,8 @@ public class ShoppingAgent {
 
     private void executeToolCalls(AgentSession session, List<LlmToolCall> calls) {
         List<PreparedTool> prepared = new ArrayList<>();
-        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService pool = Executors.newCachedThreadPool();
+        try {
             for (LlmToolCall call : calls) {
                 prepared.add(prepareTool(session, call, pool));
             }
@@ -496,6 +497,8 @@ public class ShoppingAgent {
                 }
                 session.history.add(LlmMessage.tool(p.call().id(), content));
             }
+        } finally {
+            pool.shutdownNow();
         }
     }
 

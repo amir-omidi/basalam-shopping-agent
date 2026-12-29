@@ -38,7 +38,7 @@ class LlmClientTest {
     @BeforeEach
     void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.setExecutor(Executors.newCachedThreadPool());
         server.createContext("/", (HttpExchange exchange) -> {
             requestPath.set(exchange.getRequestURI().getPath());
             authHeader.set(exchange.getRequestHeaders().getFirst("Authorization"));
