@@ -130,6 +130,7 @@ class FreeModelToolCallingIntegrationTest {
         // Round 1: parallel tool calls.
         LlmResponse r1 = client.chat(new LlmRequest(new ArrayList<>(history), tools));
         assertEquals(2, r1.message().toolCalls().size());
+        assertEquals("tool_calls", r1.finishReason());
         assertEquals(70, r1.usage().totalTokens());
         history.add(r1.message());
         history.add(LlmMessage.tool("call_search_1", "{\"products\":[{\"id\":1,\"title\":\"گل\"}]}"));
@@ -157,6 +158,7 @@ class FreeModelToolCallingIntegrationTest {
         JsonNode finalContent = Json.parse(r4.message().content());
         assertTrue(finalContent.get("ok").asBoolean());
         assertEquals(1, finalContent.get("recommended").asInt());
+        assertEquals("stop", r4.finishReason());
         history.add(r4.message());
 
         // All four requests were real constructed requests; complete history was preserved.

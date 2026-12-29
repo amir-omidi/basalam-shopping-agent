@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -76,6 +77,23 @@ class LlmClientTest {
         }
     }
 
+    private AppConfig localConfig() {
+        return config("http://127.0.0.1:" + server.getAddress().getPort() + "/v1", "test-llm-key");
+    }
+
+    private LlmResponse chat(String responseJson) {
+        return chat(responseJson, new OpenAiCompatibleLlmClient(localConfig()));
+    }
+
+    private LlmResponse chat(String responseJson, LlmClient client) {
+        responseBody = responseJson;
+        return client.chat(new LlmRequest(List.of(LlmMessage.user("سلام")), List.of()));
+    }
+
+    private LlmException chatError(String responseJson) {
+        return assertThrows(LlmException.class, () -> chat(responseJson));
+    }
+
     @Test
     void sendsOpenAiCompatibleToolCallingRequestAndParsesResponse() {
         responseBody = fixture();
@@ -108,6 +126,7 @@ class LlmClientTest {
         assertEquals("call_1", call.id());
         assertEquals("search_products", call.name());
         assertTrue(call.argumentsJson().contains("هدیه"));
+        assertEquals("tool_calls", response.finishReason());
         assertEquals(120, response.usage().totalTokens());
         assertEquals(100, response.usage().promptTokens());
     }
@@ -182,6 +201,177 @@ class LlmClientTest {
                 .chat(new LlmRequest(List.of(LlmMessage.user("سلام")), List.of()));
         assertEquals("سلام!", response.message().content());
         assertTrue(response.message().toolCalls().isEmpty());
+        assertNull(response.finishReason());
         assertEquals(0, response.usage().totalTokens());
+    }
+
+    @Test
+    void twoArgLlmResponseConstructorDefaultsFinishReasonToNull() {
+        LlmResponse response = new LlmResponse(LlmMessage.assistant("ok"), null);
+        assertEquals("ok", response.message().content());
+        assertNull(response.finishReason());
+        assertEquals(0, response.usage().totalTokens());
+    }
+
+    @Test
+    void parsesAndNormalizesFinishReasonValues() {
+        for (String reason : List.of("stop", "tool_calls", "length", "content_filter", "provider_specific_reason")) {
+            LlmResponse response = chat("""
+                    {"choices":[{"finish_reason":"%s","message":{"role":"assistant","content":"ok"}}]}
+                    """.formatted(reason));
+            assertEquals(reason, response.finishReason());
+        }
+
+        assertNull(chat("""
+                {"choices":[{"message":{"role":"assistant","content":"ok"}}]}
+                """).finishReason());
+        assertNull(chat("""
+                {"choices":[{"finish_reason":null,"message":{"role":"assistant","content":"ok"}}]}
+                """).finishReason());
+        assertNull(chat("""
+                {"choices":[{"finish_reason":"   ","message":{"role":"assistant","content":"ok"}}]}
+                """).finishReason());
+
+        LlmException error = chatError("""
+                {"choices":[{"finish_reason":42,"message":{"role":"assistant","content":"ok"}}]}
+                """);
+        assertEquals("malformed_response", error.errorCode());
+        assertTrue(error.getMessage().contains("finish_reason"));
+    }
+
+    @Test
+    void preservesProviderToolCallIdsAndSynthesizesUniqueMissingIds() {
+        String body = """
+                {"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
+                  {"id":"call_a","type":"function","function":{"name":"search_products","arguments":"{\\"q\\":\\"هدیه\\"}"}},
+                  {"type":"function","function":{"name":"list_categories","arguments":{}}},
+                  {"id":"   ","type":"function","function":{"name":"get_product_details","arguments":"{\\"product_id\\":1}"}},
+                  {"id":null,"type":"function","function":{"name":"list_categories"}}
+                ]}}]}
+                """;
+        LlmClient client = new OpenAiCompatibleLlmClient(localConfig());
+        LlmResponse first = chat(body, client);
+        LlmResponse second = chat(body, client);
+
+        assertEquals(4, first.message().toolCalls().size());
+        LlmToolCall providerCall = first.message().toolCalls().get(0);
+        assertEquals("call_a", providerCall.id());
+        assertEquals("search_products", providerCall.name());
+        assertEquals("{\"q\":\"هدیه\"}", providerCall.argumentsJson());
+        assertEquals("tool_calls", first.finishReason());
+
+        List<String> ids = new java.util.ArrayList<>();
+        for (LlmToolCall call : first.message().toolCalls()) {
+            assertNotNull(call.id());
+            assertFalse(call.id().isBlank());
+            ids.add(call.id());
+        }
+        assertEquals(4, ids.stream().distinct().count());
+
+        String synthesizedFirst = first.message().toolCalls().get(1).id();
+        String synthesizedSecondRound = second.message().toolCalls().get(1).id();
+        assertFalse(synthesizedFirst.equals(synthesizedSecondRound));
+    }
+
+    @Test
+    void rejectsDuplicateOrInvalidToolCallIds() {
+        LlmException duplicate = chatError("""
+                {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                  {"id":"call_dup","type":"function","function":{"name":"search_products","arguments":"{}"}},
+                  {"id":"call_dup","type":"function","function":{"name":"list_categories","arguments":"{}"}}
+                ]}}]}
+                """);
+        assertEquals("malformed_response", duplicate.errorCode());
+        assertTrue(duplicate.getMessage().contains("duplicate"));
+
+        LlmException nonTextual = chatError("""
+                {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                  {"id":123,"type":"function","function":{"name":"search_products","arguments":"{}"}}
+                ]}}]}
+                """);
+        assertEquals("malformed_response", nonTextual.errorCode());
+        assertTrue(nonTextual.getMessage().contains("id"));
+    }
+
+    @Test
+    void rejectsMalformedToolCallEntriesAndNames() {
+        List<String> malformed = List.of(
+                """
+                {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":{}}}]}
+                """,
+                """
+                {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":["not-an-object"]}}]}
+                """,
+                """
+                {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                  {"id":"c1","type":"function","function":[]}
+                ]}}]}
+                """,
+                """
+                {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                  {"id":"c1","type":"function","function":{"arguments":"{}"}}
+                ]}}]}
+                """,
+                """
+                {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                  {"id":"c1","type":"function","function":{"name":"   ","arguments":"{}"}}
+                ]}}]}
+                """
+        );
+        for (String body : malformed) {
+            LlmException error = chatError(body);
+            assertEquals("malformed_response", error.errorCode());
+            assertFalse(error.getMessage().isBlank());
+        }
+    }
+
+    @Test
+    void parsesSupportedToolCallArgumentsAndPreservesMalformedJsonString() {
+        LlmResponse response = chat("""
+                {"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
+                  {"id":"c1","type":"function","function":{"name":"search_products","arguments":"{\\"q\\":\\"هدیه\\"}"}},
+                  {"id":"c2","type":"function","function":{"name":"list_categories","arguments":{}}},
+                  {"id":"c3","type":"function","function":{"name":"list_categories","arguments":[1,2]}},
+                  {"id":"c4","type":"function","function":{"name":"list_categories"}},
+                  {"id":"c5","type":"function","function":{"name":"list_categories","arguments":null}},
+                  {"id":"c6","type":"function","function":{"name":"list_categories","arguments":"   "}},
+                  {"id":"c7","type":"function","function":{"name":"search_products","arguments":"not-json"}}
+                ]}}]}
+                """);
+
+        List<LlmToolCall> calls = response.message().toolCalls();
+        assertEquals(7, calls.size());
+        assertEquals("{\"q\":\"هدیه\"}", calls.get(0).argumentsJson());
+        assertEquals("{}", calls.get(1).argumentsJson());
+        assertEquals("[1,2]", calls.get(2).argumentsJson());
+        assertEquals("{}", calls.get(3).argumentsJson());
+        assertEquals("{}", calls.get(4).argumentsJson());
+        assertEquals("{}", calls.get(5).argumentsJson());
+        assertEquals("not-json", calls.get(6).argumentsJson());
+    }
+
+    @Test
+    void rejectsUnsupportedToolCallArgumentShapesAndMalformedEnvelopes() {
+        for (String arguments : List.of("42", "true")) {
+            LlmException error = chatError("""
+                    {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                      {"id":"c1","type":"function","function":{"name":"search_products","arguments":%s}}
+                    ]}}]}
+                    """.formatted(arguments));
+            assertEquals("malformed_response", error.errorCode());
+            assertTrue(error.getMessage().contains("arguments"));
+        }
+
+        for (String body : List.of(
+                "[]",
+                "{\"choices\":[]}",
+                "{\"choices\":[\"not-an-object\"]}",
+                "{\"choices\":[{\"message\":[]}]}"
+        )) {
+            LlmException error = chatError(body);
+            assertEquals("malformed_response", error.errorCode());
+            assertFalse(error.getMessage().isBlank());
+            assertFalse(error.getMessage().contains("test-llm-key"));
+        }
     }
 }

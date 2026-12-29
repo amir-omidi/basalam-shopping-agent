@@ -284,6 +284,7 @@ class FreeModelLlmClientTest {
                 .chat(new LlmRequest(List.of(LlmMessage.user("هدیه")), List.of(searchTool())));
 
         assertNull(response.message().content());
+        assertEquals("tool_calls", response.finishReason());
         assertEquals(2, response.message().toolCalls().size());
         LlmToolCall first = response.message().toolCalls().get(0);
         LlmToolCall second = response.message().toolCalls().get(1);

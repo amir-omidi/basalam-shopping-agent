@@ -14,9 +14,12 @@ import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * OpenAI-compatible /chat/completions client with tool calling.
@@ -28,6 +31,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     private final HttpClient http;
     private final URI endpoint;
     private final String providerName;
+    private final AtomicLong synthesizedCallSequence = new AtomicLong();
 
     public OpenAiCompatibleLlmClient(AppConfig config) {
         this(config, "LLM");
@@ -213,42 +217,29 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return out;
     }
 
-    private static LlmResponse parseResponse(String raw) {
+    private record RawToolCall(String id, String name, String argumentsJson) {}
+
+    private LlmResponse parseResponse(String raw) {
         try {
             JsonNode root = Json.MAPPER.readTree(raw);
-            if (root == null) {
-                throw new LlmException("LLM response is empty");
+            if (root == null || !root.isObject()) {
+                throw malformedResponse("LLM response is not a JSON object");
             }
             JsonNode choices = root.path("choices");
             if (!choices.isArray() || choices.isEmpty()) {
-                throw new LlmException("LLM response has no choices");
+                throw malformedResponse("LLM response has no choices");
             }
-            JsonNode message = choices.get(0).path("message");
+            JsonNode choice = choices.get(0);
+            if (choice == null || !choice.isObject()) {
+                throw malformedResponse("LLM response choice is not an object");
+            }
+            String finishReason = parseFinishReason(choice.get("finish_reason"));
+            JsonNode message = choice.path("message");
+            if (message == null || !message.isObject()) {
+                throw malformedResponse("LLM response message is not an object");
+            }
             String content = extractContent(message.path("content"));
-            List<LlmToolCall> calls = new ArrayList<>();
-            JsonNode toolCalls = message.path("tool_calls");
-            if (toolCalls.isArray()) {
-                for (JsonNode tc : toolCalls) {
-                    String id = tc.path("id").asText("");
-                    JsonNode fn = tc.path("function");
-                    String name = fn.path("name").asText("");
-                    JsonNode argsNode = fn.path("arguments");
-                    String args;
-                    if (argsNode.isTextual()) {
-                        args = argsNode.asText();
-                    } else if (argsNode.isMissingNode() || argsNode.isNull()) {
-                        args = "{}";
-                    } else {
-                        args = Json.write(argsNode);
-                    }
-                    if (args == null || args.isBlank()) {
-                        args = "{}";
-                    }
-                    if (!name.isBlank()) {
-                        calls.add(new LlmToolCall(id.isBlank() ? "call_" + calls.size() : id, name, args));
-                    }
-                }
-            }
+            List<LlmToolCall> calls = assignToolCallIds(parseToolCalls(message));
             LlmMessage msg = new LlmMessage("assistant", content, null, calls);
             JsonNode usageNode = root.path("usage");
             LlmUsage usage = new LlmUsage(
@@ -256,10 +247,104 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                     usageNode.has("completion_tokens") ? usageNode.get("completion_tokens").asInt() : null,
                     usageNode.has("total_tokens") ? usageNode.get("total_tokens").asInt() : null
             );
-            return new LlmResponse(msg, usage);
+            return new LlmResponse(msg, usage, finishReason);
         } catch (IOException e) {
             throw new LlmException("Invalid LLM response JSON", e);
         }
+    }
+
+    private static String parseFinishReason(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        if (!node.isTextual()) {
+            throw malformedResponse("LLM finish_reason must be a string or null");
+        }
+        return node.asText();
+    }
+
+    private List<RawToolCall> parseToolCalls(JsonNode message) {
+        JsonNode toolCalls = message.path("tool_calls");
+        if (toolCalls.isMissingNode() || toolCalls.isNull()) {
+            return List.of();
+        }
+        if (!toolCalls.isArray()) {
+            throw malformedResponse("LLM tool_calls must be an array");
+        }
+        List<RawToolCall> rawCalls = new ArrayList<>();
+        Set<String> explicitIds = new HashSet<>();
+        for (JsonNode tc : toolCalls) {
+            if (tc == null || !tc.isObject()) {
+                throw malformedResponse("LLM tool call entry must be an object");
+            }
+            String id = parseToolCallId(tc.get("id"));
+            if (id != null && !explicitIds.add(id)) {
+                throw malformedResponse("LLM response contains duplicate tool call IDs");
+            }
+            JsonNode fn = tc.path("function");
+            if (fn == null || !fn.isObject()) {
+                throw malformedResponse("LLM tool call function must be an object");
+            }
+            JsonNode nameNode = fn.get("name");
+            if (nameNode == null || !nameNode.isTextual()) {
+                throw malformedResponse("LLM tool call name must be a non-empty string");
+            }
+            String name = nameNode.asText().strip();
+            if (name.isEmpty()) {
+                throw malformedResponse("LLM tool call name must be a non-empty string");
+            }
+            rawCalls.add(new RawToolCall(id, name, parseToolArguments(fn.get("arguments"))));
+        }
+        return rawCalls;
+    }
+
+    private static String parseToolCallId(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        if (!node.isTextual()) {
+            throw malformedResponse("LLM tool call id must be a string when present");
+        }
+        String id = node.asText();
+        return id.isBlank() ? null : id;
+    }
+
+    private static String parseToolArguments(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            return "{}";
+        }
+        if (node.isTextual()) {
+            String args = node.asText();
+            return args.isBlank() ? "{}" : args;
+        }
+        if (node.isObject() || node.isArray()) {
+            return Json.write(node);
+        }
+        throw malformedResponse("LLM tool call arguments must be a string, object, array, or null");
+    }
+
+    private List<LlmToolCall> assignToolCallIds(List<RawToolCall> rawCalls) {
+        Set<String> usedIds = new HashSet<>();
+        for (RawToolCall raw : rawCalls) {
+            if (raw.id() != null) {
+                usedIds.add(raw.id());
+            }
+        }
+        List<LlmToolCall> calls = new ArrayList<>(rawCalls.size());
+        for (RawToolCall raw : rawCalls) {
+            String id = raw.id();
+            if (id == null) {
+                do {
+                    id = "call_synth_" + synthesizedCallSequence.incrementAndGet();
+                } while (!usedIds.add(id));
+            }
+            calls.add(new LlmToolCall(id, raw.name(), raw.argumentsJson()));
+        }
+        return calls;
+    }
+
+    private static LlmException malformedResponse(String message) {
+        return new LlmException(0, "malformed_response", message, null);
     }
 
     private static String extractContent(JsonNode contentNode) {
