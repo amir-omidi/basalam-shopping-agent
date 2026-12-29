@@ -41,6 +41,14 @@ public class FakeBasalamApi implements BasalamApi {
     public final List<Long> detailIds = Collections.synchronizedList(new ArrayList<>());
     public final List<String> searchQueries = Collections.synchronizedList(new ArrayList<>());
     public final List<Long> paymentInvoiceIds = Collections.synchronizedList(new ArrayList<>());
+    public record SearchCall(String query, int rows, int start) {}
+    public final List<SearchCall> searchCalls = Collections.synchronizedList(new ArrayList<>());
+    public final Map<SearchCall, RuntimeException> searchErrorsByCall = new java.util.concurrent.ConcurrentHashMap<>();
+    public final Map<String, List<Product>> searchResultsByQuery = new java.util.concurrent.ConcurrentHashMap<>();
+    public final Map<Long, RuntimeException> detailErrors = new java.util.concurrent.ConcurrentHashMap<>();
+    public volatile java.util.concurrent.CountDownLatch searchEntered;
+    public volatile java.util.concurrent.CountDownLatch searchRelease;
+    public volatile java.util.concurrent.CyclicBarrier searchBarrier;
     public int paymentCalls;
     public int verifyOrderCalls;
     public long detailDelayMs;
@@ -48,10 +56,39 @@ public class FakeBasalamApi implements BasalamApi {
 
     @Override
     public List<Product> searchProducts(String query, int rows, int start) {
+        SearchCall call = new SearchCall(query, rows, start);
+        searchCalls.add(call);
         calls.add("search:" + query);
         searchQueries.add(query);
+        RuntimeException mapped = searchErrorsByCall.get(call);
+        if (mapped != null) throw mapped;
         if (searchError != null) throw searchError;
-        return new ArrayList<>(searchResults);
+        java.util.concurrent.CountDownLatch entered = searchEntered;
+        if (entered != null) entered.countDown();
+        java.util.concurrent.CyclicBarrier barrier = searchBarrier;
+        if (barrier != null) {
+            try {
+                barrier.await(3, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new BasalamException(BasalamException.Kind.TIMEOUT, "search barrier timeout", e);
+            }
+        }
+        java.util.concurrent.CountDownLatch release = searchRelease;
+        if (release != null) {
+            try {
+                if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    throw new BasalamException(BasalamException.Kind.TIMEOUT, "search release timeout");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new BasalamException(BasalamException.Kind.TIMEOUT, "search interrupted", e);
+            }
+        }
+        List<Product> results = searchResultsByQuery.get(query);
+        if (results == null) {
+            results = searchResults;
+        }
+        return new ArrayList<>(results);
     }
 
     @Override
@@ -68,6 +105,8 @@ public class FakeBasalamApi implements BasalamApi {
                 throw new BasalamException(BasalamException.Kind.TIMEOUT, "barrier timeout (calls were not parallel)", e);
             }
         }
+        RuntimeException detailError = detailErrors.get(productId);
+        if (detailError != null) throw detailError;
         Product p = details.get(productId);
         if (p == null) {
             for (Product s : searchResults) {

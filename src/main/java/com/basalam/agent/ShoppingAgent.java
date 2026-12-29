@@ -30,11 +30,9 @@ import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.function.LongSupplier;
 
-public class ShoppingAgent {
+public class ShoppingAgent implements AutoCloseable {
     private final AppConfig config;
     private final LlmClient llm;
     private final BasalamApi api;
@@ -42,6 +40,7 @@ public class ShoppingAgent {
     private final PaymentService paymentService;
     private final LongSupplier nanoTime;
     private final AgentToolCatalog toolCatalog;
+    private final AgentToolExecutor toolExecutor;
 
     public ShoppingAgent(AppConfig config, LlmClient llm, BasalamApi api,
                          CheckoutGateway gateway, PaymentService paymentService) {
@@ -57,6 +56,17 @@ public class ShoppingAgent {
         this.paymentService = paymentService;
         this.nanoTime = nanoTime;
         this.toolCatalog = new AgentToolCatalog(config);
+        this.toolExecutor = new AgentToolExecutor(
+                config.maxConcurrentToolExecutions, config.toolExecutionQueueCapacity);
+    }
+
+    @Override
+    public void close() {
+        toolExecutor.close();
+    }
+
+    AgentToolExecutor toolExecutor() {
+        return toolExecutor;
     }
 
     public AgentSession newSession() {
@@ -424,129 +434,214 @@ public class ShoppingAgent {
     // Tool execution
     // ---------------------------------------------------------------------
 
+    private static final int MAX_DETAIL_ATTEMPTS = 2;
+
     private record PreparedTool(LlmToolCall call, String name, AgentToolArguments.Validated args, String error,
-                                boolean readTool, CompletableFuture<Object> future) {}
+                                boolean readTool, CompletableFuture<?> future, boolean reused) {}
 
     private void executeToolCalls(AgentSession session, List<LlmToolCall> calls) {
         List<PreparedTool> prepared = new ArrayList<>();
-        ExecutorService pool = Executors.newCachedThreadPool();
-        try {
-            for (LlmToolCall call : calls) {
-                prepared.add(prepareTool(session, call, pool));
+        int accepted = 0;
+        for (LlmToolCall call : calls) {
+            if (accepted >= config.maxToolCallsPerRound) {
+                prepared.add(new PreparedTool(call, call.name(), null,
+                        "tool call limit reached: at most " + config.maxToolCallsPerRound
+                                + " tool calls per round",
+                        false, null, false));
+                continue;
             }
-            for (PreparedTool p : prepared) {
-                String content;
-                if (p.error() != null) {
-                    content = errorJson(p.error());
-                } else if (p.readTool()) {
-                    content = awaitAndApply(session, p);
-                } else {
-                    content = executeControl(session, p);
-                }
-                session.history.add(LlmMessage.tool(p.call().id(), content));
+            accepted++;
+            prepared.add(prepareTool(session, call));
+        }
+        for (PreparedTool p : prepared) {
+            String content;
+            if (p.error() != null) {
+                content = errorJson(p.error());
+            } else if (p.readTool()) {
+                content = awaitAndApply(session, p);
+            } else {
+                content = executeControl(session, p);
             }
-        } finally {
-            pool.shutdownNow();
+            session.history.add(LlmMessage.tool(p.call().id(), content));
         }
     }
 
-    private PreparedTool prepareTool(AgentSession session, LlmToolCall call, ExecutorService pool) {
+    private PreparedTool prepareTool(AgentSession session, LlmToolCall call) {
         String name = call.name();
         AgentToolCatalog.ToolSpec spec = toolCatalog.find(name).orElse(null);
         if (spec == null) {
-            return new PreparedTool(call, name, null, "Unknown tool: " + safeToolName(name), false, null);
+            return new PreparedTool(call, name, null, "Unknown tool: " + safeToolName(name),
+                    false, null, false);
         }
         AgentToolArguments.Validated args;
         try {
             args = AgentToolArguments.validate(spec.name(), call.argumentsJson(), config);
         } catch (IllegalArgumentException e) {
-            return new PreparedTool(call, name, null, e.getMessage(), false, null);
+            return new PreparedTool(call, name, null, e.getMessage(), false, null, false);
         }
         try {
             if (spec.kind() == AgentToolCatalog.Kind.READ) {
                 return switch (name) {
                     case AgentToolCatalog.SEARCH_PRODUCTS ->
-                            prepareSearch(call, (AgentToolArguments.Search) args, pool);
-                    case AgentToolCatalog.LIST_CATEGORIES -> new PreparedTool(call, name, args, null, true,
-                            CompletableFuture.supplyAsync(api::listCategories, pool));
+                            prepareSearch(session, call, (AgentToolArguments.Search) args);
+                    case AgentToolCatalog.LIST_CATEGORIES ->
+                            prepareCategories(session, call, args);
                     case AgentToolCatalog.GET_PRODUCT_DETAILS ->
-                            prepareDetails(session, call, (AgentToolArguments.ProductId) args, pool);
+                            prepareDetails(session, call, (AgentToolArguments.ProductId) args);
                     case AgentToolCatalog.GET_SHIPPING_INFO ->
-                            prepareShipping(session, call, (AgentToolArguments.ProductId) args, pool);
+                            prepareShipping(session, call, (AgentToolArguments.ProductId) args);
                     default -> new PreparedTool(call, name, args,
-                            "Unknown tool: " + safeToolName(name), false, null);
+                            "Unknown tool: " + safeToolName(name), false, null, false);
                 };
             }
-            return new PreparedTool(call, name, args, null, false, null);
+            return new PreparedTool(call, name, args, null, false, null, false);
         } catch (IllegalArgumentException e) {
-            return new PreparedTool(call, name, args, e.getMessage(), false, null);
+            return new PreparedTool(call, name, args, e.getMessage(), false, null, false);
         }
     }
 
-    private PreparedTool prepareSearch(LlmToolCall call, AgentToolArguments.Search args, ExecutorService pool) {
-        return new PreparedTool(call, AgentToolCatalog.SEARCH_PRODUCTS, args, null, true,
-                CompletableFuture.supplyAsync(() -> api.searchProducts(args.q(), args.rows(), args.start()), pool));
+    private PreparedTool prepareSearch(AgentSession session, LlmToolCall call, AgentToolArguments.Search args) {
+        SessionReadCache.SearchKey key = new SessionReadCache.SearchKey(
+                args.q().strip(), args.rows(), args.start());
+        SessionReadCache.Loaded<List<Product>> loaded = session.searchCache.getOrLoad(
+                key,
+                () -> api.searchProducts(key.q(), key.rows(), key.start()),
+                raw -> raw == null ? List.of() : List.copyOf(raw),
+                toolExecutor);
+        return new PreparedTool(call, AgentToolCatalog.SEARCH_PRODUCTS, args, null,
+                true, loaded.future(), loaded.reused());
+    }
+
+    private PreparedTool prepareCategories(AgentSession session, LlmToolCall call,
+                                           AgentToolArguments.Validated args) {
+        SessionReadCache.Loaded<List<Category>> loaded = session.categoryCache.getOrLoad(
+                Boolean.TRUE,
+                api::listCategories,
+                raw -> raw == null ? List.of() : List.copyOf(raw),
+                toolExecutor);
+        return new PreparedTool(call, AgentToolCatalog.LIST_CATEGORIES, args, null,
+                true, loaded.future(), loaded.reused());
     }
 
     private PreparedTool prepareDetails(AgentSession session, LlmToolCall call,
-                                        AgentToolArguments.ProductId args, ExecutorService pool) {
+                                        AgentToolArguments.ProductId args) {
         long productId = args.productId();
         if (!session.candidates.containsKey(productId)) {
             throw new IllegalArgumentException("product_id " + productId + " is not in the current search candidates; call search_products first");
         }
         if (session.detailedProducts.containsKey(productId)) {
-            return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null, true, null);
+            return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null,
+                    true, null, true);
         }
-        if (!session.detailRequested.contains(productId)
-                && session.detailRequested.size() >= config.maxDetailFetches) {
+        if (session.detailPending.containsKey(productId)) {
+            return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null,
+                    true, session.detailPending.get(productId), true);
+        }
+        int productAttempts = session.detailAttempts.getOrDefault(productId, 0);
+        if (productAttempts >= MAX_DETAIL_ATTEMPTS) {
+            String cachedFailure = session.detailFailures.get(productId);
+            throw new IllegalArgumentException(cachedFailure == null
+                    ? "detail fetch failed for product " + productId
+                    : cachedFailure);
+        }
+        if (session.detailFetchAttempts >= config.maxDetailFetches) {
             throw new IllegalArgumentException("detail fetch limit reached (" + config.maxDetailFetches + ")");
         }
-        session.detailRequested.add(productId);
-        return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null, true,
-                CompletableFuture.supplyAsync(() -> api.getProductDetails(productId), pool));
+
+        boolean newlyRequested = session.detailRequested.add(productId);
+        session.detailFetchAttempts++;
+        session.detailAttempts.merge(productId, 1, Integer::sum);
+        SessionReadCache.Loaded<Product> loaded = session.detailCache.getOrLoad(
+                productId,
+                () -> api.getProductDetails(productId),
+                value -> value,
+                toolExecutor);
+        if (loaded.reused() || !loaded.scheduled()) {
+            session.detailFetchAttempts--;
+            Integer remaining = session.detailAttempts.merge(productId, -1, Integer::sum);
+            if (remaining == null || remaining <= 0) {
+                session.detailAttempts.remove(productId);
+            }
+            if (newlyRequested) {
+                session.detailRequested.remove(productId);
+            }
+        } else {
+            session.detailPending.put(productId, loaded.future());
+        }
+        return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null,
+                true, loaded.future(), loaded.reused());
     }
 
     private PreparedTool prepareShipping(AgentSession session, LlmToolCall call,
-                                         AgentToolArguments.ProductId args, ExecutorService pool) {
+                                         AgentToolArguments.ProductId args) {
         long productId = args.productId();
         if (!session.candidates.containsKey(productId)) {
             throw new IllegalArgumentException("product_id " + productId + " is not in the current search candidates");
         }
-        return new PreparedTool(call, AgentToolCatalog.GET_SHIPPING_INFO, args, null, true,
-                CompletableFuture.supplyAsync(() -> api.getShippingInfo(productId), pool));
+        SessionReadCache.Loaded<ShippingInfo> loaded = session.shippingCache.getOrLoad(
+                productId,
+                () -> api.getShippingInfo(productId),
+                value -> value,
+                toolExecutor);
+        return new PreparedTool(call, AgentToolCatalog.GET_SHIPPING_INFO, args, null,
+                true, loaded.future(), loaded.reused());
     }
 
     private String awaitAndApply(AgentSession session, PreparedTool p) {
         Object result = null;
-        if (p.future() != null) {
+        try {
+            if (p.future() != null) {
+                try {
+                    result = p.future().join();
+                } catch (CompletionException e) {
+                    Throwable cause = e.getCause() == null ? e : e.getCause();
+                    String error = readableToolError(cause);
+                    if (!(cause instanceof AgentToolExecutor.RejectedException)) {
+                        recordDetailFailure(session, p, error);
+                    }
+                    return errorJson(error);
+                } catch (RuntimeException e) {
+                    String error = readableToolError(e);
+                    recordDetailFailure(session, p, error);
+                    return errorJson(error);
+                }
+            }
             try {
-                result = p.future().join();
-            } catch (CompletionException e) {
-                Throwable cause = e.getCause() == null ? e : e.getCause();
-                return errorJson(readableToolError(cause));
+                return applyReadResult(session, p.name(), p.args(), result, p.reused());
             } catch (RuntimeException e) {
                 return errorJson(readableToolError(e));
             }
+        } finally {
+            clearDetailPending(session, p);
         }
-        try {
-            return applyReadResult(session, p.name(), p.args(), result);
-        } catch (RuntimeException e) {
-            return errorJson(readableToolError(e));
+    }
+
+    private void recordDetailFailure(AgentSession session, PreparedTool p, String error) {
+        if (AgentToolCatalog.GET_PRODUCT_DETAILS.equals(p.name())
+                && p.args() instanceof AgentToolArguments.ProductId pid) {
+            session.detailFailures.put(pid.productId(), error);
+        }
+    }
+
+    private void clearDetailPending(AgentSession session, PreparedTool p) {
+        if (AgentToolCatalog.GET_PRODUCT_DETAILS.equals(p.name())
+                && p.args() instanceof AgentToolArguments.ProductId pid) {
+            session.detailPending.remove(pid.productId());
         }
     }
 
     @SuppressWarnings("unchecked")
     private String applyReadResult(AgentSession session, String name,
-                                   AgentToolArguments.Validated args, Object result) {
+                                   AgentToolArguments.Validated args, Object result, boolean reused) {
         return switch (name) {
             case AgentToolCatalog.SEARCH_PRODUCTS -> {
                 AgentToolArguments.Search search = (AgentToolArguments.Search) args;
                 List<Product> products = result == null ? List.of() : (List<Product>) result;
-                yield applySearchResult(session, search.q(), products);
+                yield applySearchResult(session, search.q(), products, reused);
             }
             case AgentToolCatalog.LIST_CATEGORIES -> {
                 List<Category> categories = result == null ? List.of() : (List<Category>) result;
-                yield categoriesJson(categories);
+                yield categoriesJson(categories, reused);
             }
             case AgentToolCatalog.GET_PRODUCT_DETAILS -> {
                 AgentToolArguments.ProductId product = (AgentToolArguments.ProductId) args;
@@ -560,26 +655,33 @@ public class ShoppingAgent {
                     }
                     yield errorJson("No detail result for product " + productId);
                 }
-                yield applyDetailResult(session, productId, (Product) result);
+                yield applyDetailResult(session, productId, (Product) result, reused);
             }
-            case AgentToolCatalog.GET_SHIPPING_INFO -> shippingJson((ShippingInfo) result);
+            case AgentToolCatalog.GET_SHIPPING_INFO -> shippingJson((ShippingInfo) result, reused);
             default -> errorJson("Unknown read tool: " + safeToolName(name));
         };
     }
 
-    private String applySearchResult(AgentSession session, String query, List<Product> rawProducts) {
+    private String applySearchResult(AgentSession session, String query, List<Product> rawProducts,
+                                     boolean reused) {
         List<Product> accepted = new ArrayList<>();
         boolean capReached = false;
+        boolean capAlreadyFull = session.seenProductIds.size() >= config.maxUniqueProducts;
+        int duplicateCount = 0;
+        int excludedCount = 0;
         for (Product p : rawProducts) {
+            if (session.seenProductIds.contains(p.id())) {
+                duplicateCount++;
+                continue;
+            }
             if (session.seenProductIds.size() >= config.maxUniqueProducts) {
                 capReached = true;
                 break;
             }
-            if (!session.seenProductIds.add(p.id())) {
-                continue;
-            }
+            session.seenProductIds.add(p.id());
             String reason = exclusionReason(session, p);
             if (reason != null) {
+                excludedCount++;
                 continue;
             }
             session.candidates.put(p.id(), p);
@@ -596,25 +698,43 @@ public class ShoppingAgent {
         out.put("budget_toman", session.budgetToman);
         out.put("seen_unique", session.seenProductIds.size());
         out.put("returned", products.size());
+        if (reused) {
+            out.put("cached", true);
+        }
         out.put("products", products);
-        if (capReached) {
-            out.put("note", "unique product cap of " + config.maxUniqueProducts + " reached");
+        if (capReached || (capAlreadyFull && duplicateCount > 0 && products.isEmpty())) {
+            out.put("note", "unique product cap of " + config.maxUniqueProducts + " reached"
+                    + (duplicateCount > 0 ? " (" + duplicateCount + " results already seen)" : ""));
         } else if (accepted.size() > returned) {
-            out.put("note", "returned first " + returned + " of " + accepted.size() + " filtered products");
+            out.put("note", "returned first " + returned + " of " + accepted.size() + " filtered products"
+                    + (duplicateCount > 0 ? "; " + duplicateCount + " already-seen results skipped" : ""));
         } else if (products.isEmpty()) {
-            out.put("note", "no matching in-stock products within budget");
+            if (duplicateCount > 0 && excludedCount > 0) {
+                out.put("note", "no new matching in-stock products within budget ("
+                        + duplicateCount + " already seen, " + excludedCount + " excluded by code)");
+            } else if (duplicateCount > 0) {
+                out.put("note", "all " + duplicateCount + " results were already seen earlier in this request");
+            } else if (excludedCount > 0) {
+                out.put("note", "no matching in-stock products within budget ("
+                        + excludedCount + " excluded by code)");
+            } else {
+                out.put("note", "no matching in-stock products within budget");
+            }
+        } else if (duplicateCount > 0) {
+            out.put("note", duplicateCount + " already-seen results skipped");
         }
         session.addProgress("جست‌وجو برای «" + query + "»: " + products.size() + " نتیجه قابل نمایش.");
         return Json.write(out);
     }
 
-    private String applyDetailResult(AgentSession session, long productId, Product detail) {
+    private String applyDetailResult(AgentSession session, long productId, Product detail, boolean reused) {
         Product existing = session.candidates.get(productId);
         if (existing == null) {
             return errorJson("product_id " + productId + " is no longer in candidates");
         }
         Product merged = existing.mergeDetail(detail);
         String reason = exclusionReason(session, merged);
+        session.detailFailures.remove(productId);
         if (reason != null) {
             session.candidates.remove(productId);
             session.detailedProducts.remove(productId);
@@ -629,7 +749,11 @@ public class ShoppingAgent {
         session.candidates.put(productId, merged);
         session.detailedProducts.put(productId, merged);
         session.addProgress("جزئیات محصول " + productId + " بررسی شد.");
-        return Json.write(detailRecord(merged));
+        Map<String, Object> out = detailRecord(merged);
+        if (reused) {
+            out.put("cached", true);
+        }
+        return Json.write(out);
     }
 
     private String executeControl(AgentSession session, PreparedTool p) {
@@ -776,12 +900,15 @@ public class ShoppingAgent {
         return m;
     }
 
-    private String categoriesJson(List<Category> categories) {
+    private String categoriesJson(List<Category> categories, boolean reused) {
         int[] count = {0};
         List<Map<String, Object>> trimmed = trimCategories(categories, 0, count);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("categories", trimmed);
         out.put("truncated", count[0] >= 150);
+        if (reused) {
+            out.put("cached", true);
+        }
         return Json.write(out);
     }
 
@@ -802,7 +929,7 @@ public class ShoppingAgent {
         return out;
     }
 
-    private String shippingJson(ShippingInfo info) {
+    private String shippingJson(ShippingInfo info, boolean reused) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("product_id", info.productId());
         out.put("vendor_id", info.vendorId());
@@ -825,6 +952,9 @@ public class ShoppingAgent {
         out.put("shipping_zones", zones);
         out.put("free_shipping_zones", free);
         out.put("shipping_cost", "unknown before an order exists");
+        if (reused) {
+            out.put("cached", true);
+        }
         return Json.write(out);
     }
 
@@ -850,6 +980,9 @@ public class ShoppingAgent {
     }
 
     private static String readableToolError(Throwable e) {
+        if (e instanceof AgentToolExecutor.RejectedException) {
+            return e.getMessage() == null ? AgentToolExecutor.CAPACITY_ERROR : e.getMessage();
+        }
         if (e instanceof BasalamException be) {
             return switch (be.kind()) {
                 case AUTH -> "Basalam authentication failed (401). Check BASALAM_ACCESS_TOKEN (or legacy BASALAM_TOKEN).";

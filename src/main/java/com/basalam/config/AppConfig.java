@@ -16,6 +16,9 @@ public final class AppConfig {
     public static final String FREEMODEL_PROVIDER = "freemodel";
     public static final String FREEMODEL_DEFAULT_BASE_URL = "https://freemodel.in/v1";
     public static final String FREEMODEL_DEFAULT_MODEL = "glm-5.3-flash";
+    public static final int DEFAULT_MAX_TOOL_CALLS_PER_ROUND = 8;
+    public static final int DEFAULT_MAX_CONCURRENT_TOOL_EXECUTIONS = 5;
+    public static final int DEFAULT_TOOL_EXECUTION_QUEUE_CAPACITY = 8;
 
     public final String basalamBaseUrl;
     public final String basalamToken;
@@ -38,6 +41,9 @@ public final class AppConfig {
     public final int compactRecordsLimit;
     public final int maxDetailFetches;
     public final int maxRecommendations;
+    public final int maxToolCallsPerRound;
+    public final int maxConcurrentToolExecutions;
+    public final int toolExecutionQueueCapacity;
     public final long softDeadlineMs;
     public final long hardDeadlineMs;
     public final long llmTimeoutMs;
@@ -68,6 +74,11 @@ public final class AppConfig {
         this.compactRecordsLimit = b.compactRecordsLimit;
         this.maxDetailFetches = b.maxDetailFetches;
         this.maxRecommendations = b.maxRecommendations;
+        this.maxToolCallsPerRound = validatePositive("MAX_TOOL_CALLS_PER_ROUND", b.maxToolCallsPerRound);
+        this.maxConcurrentToolExecutions = validatePositive(
+                "MAX_CONCURRENT_TOOL_EXECUTIONS", b.maxConcurrentToolExecutions);
+        this.toolExecutionQueueCapacity = validatePositive(
+                "TOOL_EXECUTION_QUEUE_CAPACITY", b.toolExecutionQueueCapacity);
         this.softDeadlineMs = b.softDeadlineMs;
         this.hardDeadlineMs = b.hardDeadlineMs;
         this.llmTimeoutMs = b.llmTimeoutMs;
@@ -134,6 +145,12 @@ public final class AppConfig {
                 .compactRecordsLimit(intEnv(vars, "COMPACT_RECORDS_LIMIT", 20))
                 .maxDetailFetches(intEnv(vars, "MAX_DETAIL_FETCHES", 5))
                 .maxRecommendations(intEnv(vars, "MAX_RECOMMENDATIONS", 3))
+                .maxToolCallsPerRound(positiveIntEnv(
+                        vars, "MAX_TOOL_CALLS_PER_ROUND", DEFAULT_MAX_TOOL_CALLS_PER_ROUND))
+                .maxConcurrentToolExecutions(positiveIntEnv(
+                        vars, "MAX_CONCURRENT_TOOL_EXECUTIONS", DEFAULT_MAX_CONCURRENT_TOOL_EXECUTIONS))
+                .toolExecutionQueueCapacity(positiveIntEnv(
+                        vars, "TOOL_EXECUTION_QUEUE_CAPACITY", DEFAULT_TOOL_EXECUTION_QUEUE_CAPACITY))
                 .softDeadlineMs(longEnv(vars, "SEARCH_SOFT_DEADLINE_MS", 45_000))
                 .hardDeadlineMs(longEnv(vars, "SEARCH_HARD_DEADLINE_MS", 90_000))
                 .llmTimeoutMs(longEnv(vars, "LLM_TIMEOUT_MS", 60_000))
@@ -291,6 +308,23 @@ public final class AppConfig {
         }
     }
 
+    private static int positiveIntEnv(Map<String, String> env, String name, int fallback) {
+        String v = env.get(name);
+        if (v == null || v.isBlank()) return fallback;
+        try {
+            return validatePositive(name, Integer.parseInt(v.trim()));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(name + " must be a positive integer");
+        }
+    }
+
+    private static int validatePositive(String name, int value) {
+        if (value < 1) {
+            throw new IllegalArgumentException(name + " must be a positive integer");
+        }
+        return value;
+    }
+
     public static final class Builder {
         private String basalamBaseUrl = "https://openapi.basalam.com";
         private String basalamToken = "";
@@ -313,6 +347,9 @@ public final class AppConfig {
         private int compactRecordsLimit = 20;
         private int maxDetailFetches = 5;
         private int maxRecommendations = 3;
+        private int maxToolCallsPerRound = DEFAULT_MAX_TOOL_CALLS_PER_ROUND;
+        private int maxConcurrentToolExecutions = DEFAULT_MAX_CONCURRENT_TOOL_EXECUTIONS;
+        private int toolExecutionQueueCapacity = DEFAULT_TOOL_EXECUTION_QUEUE_CAPACITY;
         private long softDeadlineMs = 45_000;
         private long hardDeadlineMs = 90_000;
         private long llmTimeoutMs = 60_000;
@@ -342,6 +379,9 @@ public final class AppConfig {
         public Builder compactRecordsLimit(int v) { this.compactRecordsLimit = v; return this; }
         public Builder maxDetailFetches(int v) { this.maxDetailFetches = v; return this; }
         public Builder maxRecommendations(int v) { this.maxRecommendations = v; return this; }
+        public Builder maxToolCallsPerRound(int v) { this.maxToolCallsPerRound = v; return this; }
+        public Builder maxConcurrentToolExecutions(int v) { this.maxConcurrentToolExecutions = v; return this; }
+        public Builder toolExecutionQueueCapacity(int v) { this.toolExecutionQueueCapacity = v; return this; }
         public Builder softDeadlineMs(long v) { this.softDeadlineMs = v; return this; }
         public Builder hardDeadlineMs(long v) { this.hardDeadlineMs = v; return this; }
         public Builder llmTimeoutMs(long v) { this.llmTimeoutMs = v; return this; }

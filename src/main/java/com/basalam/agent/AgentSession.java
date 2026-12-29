@@ -4,8 +4,10 @@ import com.basalam.checkout.CheckoutStart;
 import com.basalam.checkout.PaymentService;
 import com.basalam.llm.LlmMessage;
 import com.basalam.llm.LlmUsage;
+import com.basalam.model.Category;
 import com.basalam.model.Invoice;
 import com.basalam.model.Product;
+import com.basalam.model.ShippingInfo;
 import com.basalam.model.WalletBalance;
 
 import java.util.ArrayList;
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * One session per shopping request. resetForNewRequest() clears the full history
@@ -30,6 +33,14 @@ public class AgentSession {
     public final Map<Long, Product> detailedProducts = new LinkedHashMap<>();
     public final Set<Long> detailRequested = new LinkedHashSet<>();
     public final List<Recommendation> recommendations = new ArrayList<>();
+    final SessionReadCache<SessionReadCache.SearchKey, List<Product>> searchCache = new SessionReadCache<>();
+    final SessionReadCache<Boolean, List<Category>> categoryCache = new SessionReadCache<>();
+    final SessionReadCache<Long, ShippingInfo> shippingCache = new SessionReadCache<>();
+    final SessionReadCache<Long, Product> detailCache = new SessionReadCache<>();
+    final Map<Long, Integer> detailAttempts = new LinkedHashMap<>();
+    final Map<Long, String> detailFailures = new LinkedHashMap<>();
+    final Map<Long, CompletableFuture<Product>> detailPending = new LinkedHashMap<>();
+    int detailFetchAttempts;
 
     public String originalRequest;
     public Long budgetToman;
@@ -64,6 +75,14 @@ public class AgentSession {
         detailedProducts.clear();
         detailRequested.clear();
         recommendations.clear();
+        searchCache.clear();
+        categoryCache.clear();
+        shippingCache.clear();
+        detailCache.clear();
+        detailAttempts.clear();
+        detailFailures.clear();
+        detailPending.clear();
+        detailFetchAttempts = 0;
         originalRequest = null;
         budgetToman = null;
         awaitingUser = false;

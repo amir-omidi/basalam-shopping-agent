@@ -62,6 +62,7 @@ public class WebServer {
     public void stop() {
         server.stop(0);
         executor.shutdownNow();
+        agent.close();
     }
 
     public int port() {

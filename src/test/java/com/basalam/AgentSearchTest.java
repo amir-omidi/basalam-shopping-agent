@@ -406,6 +406,7 @@ class AgentSearchTest {
                 .llmApiKey(llmSecret)
                 .basalamToken(basalamSecret)
                 .basalamRefreshToken(refreshSecret)
+                .maxToolCallsPerRound(30)
                 .build();
         FakeBasalamApi api = new FakeBasalamApi();
         String h = "ه";
