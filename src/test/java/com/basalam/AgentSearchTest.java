@@ -7,6 +7,9 @@ import com.basalam.checkout.CheckoutGateway;
 import com.basalam.checkout.PaymentAttemptLog;
 import com.basalam.checkout.PaymentService;
 import com.basalam.config.AppConfig;
+import com.basalam.llm.LlmMessage;
+import com.basalam.llm.LlmToolCall;
+import com.basalam.model.Category;
 import com.basalam.model.Product;
 import com.basalam.support.FakeBasalamApi;
 import com.basalam.support.FakeLlmClient;
@@ -21,6 +24,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicLong;
@@ -390,5 +394,293 @@ class AgentSearchTest {
         assertTrue(session.candidates.isEmpty());
         assertTrue(session.recommendations.isEmpty());
         assertEquals("محصول مناسبی در این بودجه پیدا نشد.", session.assistantMessage);
+    }
+
+    @Test
+    void strictValidationRejectsInvalidCallsAcrossAllToolsWithoutApiOrSecretLeak() {
+        String llmSecret = "llm-secret-key-xyz";
+        String basalamSecret = "basalam-secret-token-xyz";
+        String refreshSecret = "basalam-refresh-secret-xyz";
+        String argMarker = "SECRET_ARG_MARKER";
+        AppConfig config = TestData.config()
+                .llmApiKey(llmSecret)
+                .basalamToken(basalamSecret)
+                .basalamRefreshToken(refreshSecret)
+                .build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        String h = "ه";
+        List<LlmToolCall> invalidCalls = List.of(
+                FakeLlmClient.call("bad-search-extra", "search_products",
+                        FakeLlmClient.args("q", "هدیه", "filter", "x")),
+                FakeLlmClient.call("bad-search-json", "search_products", "{not-json"),
+                FakeLlmClient.call("bad-search-nonobject", "search_products", "[1,2]"),
+                FakeLlmClient.call("bad-search-persian", "search_products",
+                        FakeLlmClient.args("q", "gift")),
+                FakeLlmClient.call("bad-search-long", "search_products",
+                        FakeLlmClient.args("q", h.repeat(201))),
+                FakeLlmClient.call("bad-search-secret", "search_products",
+                        FakeLlmClient.args("q", h + argMarker.repeat(20))),
+                FakeLlmClient.call("bad-search-rows-low", "search_products",
+                        FakeLlmClient.args("q", "هدیه", "rows", 0)),
+                FakeLlmClient.call("bad-search-rows-high", "search_products",
+                        FakeLlmClient.args("q", "هدیه", "rows", 51)),
+                FakeLlmClient.call("bad-search-rows-type", "search_products",
+                        FakeLlmClient.args("q", "هدیه", "rows", "12")),
+                FakeLlmClient.call("bad-search-start-low", "search_products",
+                        FakeLlmClient.args("q", "هدیه", "start", -1)),
+                FakeLlmClient.call("bad-search-start-high", "search_products",
+                        FakeLlmClient.args("q", "هدیه", "start", 1001)),
+                FakeLlmClient.call("bad-cat-field", "list_categories",
+                        FakeLlmClient.args("x", 1)),
+                FakeLlmClient.call("bad-details-missing", "get_product_details",
+                        FakeLlmClient.args()),
+                FakeLlmClient.call("bad-details-type", "get_product_details",
+                        FakeLlmClient.args("product_id", "1")),
+                FakeLlmClient.call("bad-details-candidate", "get_product_details",
+                        FakeLlmClient.args("product_id", 999)),
+                FakeLlmClient.call("bad-shipping-zero", "get_shipping_info",
+                        FakeLlmClient.args("product_id", 0)),
+                FakeLlmClient.call("bad-shipping-extra", "get_shipping_info",
+                        FakeLlmClient.args("product_id", 1, "extra", true)),
+                FakeLlmClient.call("bad-ask-blank", "ask_user",
+                        FakeLlmClient.args("question", "   ")),
+                FakeLlmClient.call("bad-ask-persian", "ask_user",
+                        FakeLlmClient.args("question", "Why?")),
+                FakeLlmClient.call("bad-ask-long", "ask_user",
+                        FakeLlmClient.args("question", h.repeat(501))),
+                FakeLlmClient.call("bad-rec-empty", "recommend",
+                        FakeLlmClient.args("products", List.of())),
+                FakeLlmClient.call("bad-rec-many", "recommend",
+                        FakeLlmClient.args("products", List.of(
+                                Map.of("product_id", 1, "reason", "مناسب"),
+                                Map.of("product_id", 2, "reason", "خوب"),
+                                Map.of("product_id", 3, "reason", "ارزان"),
+                                Map.of("product_id", 4, "reason", "سریع")))),
+                FakeLlmClient.call("bad-rec-dup", "recommend",
+                        FakeLlmClient.args("products", List.of(
+                                Map.of("product_id", 1, "reason", "مناسب"),
+                                Map.of("product_id", 1, "reason", "خوب")))),
+                FakeLlmClient.call("bad-rec-nonobject", "recommend",
+                        FakeLlmClient.args("products", List.of("x"))),
+                FakeLlmClient.call("bad-rec-missing-reason", "recommend",
+                        FakeLlmClient.args("products", List.of(Map.of("product_id", 1)))),
+                FakeLlmClient.call("bad-rec-nonpersian", "recommend",
+                        FakeLlmClient.args("products", List.of(
+                                Map.of("product_id", 1, "reason", "good")))),
+                FakeLlmClient.call("bad-rec-candidate", "recommend",
+                        FakeLlmClient.args("products", List.of(
+                                Map.of("product_id", 1, "reason", "مناسب")))),
+                FakeLlmClient.call("unknown-tool", "delete_everything",
+                        FakeLlmClient.args()));
+
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> {
+            if (idx == 0) {
+                return FakeLlmClient.toolCalls(10, 5, invalidCalls.toArray(new LlmToolCall[0]));
+            }
+            return FakeLlmClient.text("پایانی");
+        });
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه");
+
+        assertTrue(api.calls.isEmpty());
+        assertTrue(api.searchQueries.isEmpty());
+        assertTrue(api.detailIds.isEmpty());
+        assertEquals(AgentState.PRESENT, session.state);
+        assertTrue(session.candidates.isEmpty());
+        assertTrue(session.recommendations.isEmpty());
+        assertTrue(session.detailRequested.isEmpty());
+        assertEquals(0, session.askUserCount);
+
+        List<LlmMessage> toolMessages = session.history.stream()
+                .filter(m -> "tool".equals(m.role())).toList();
+        assertEquals(invalidCalls.size(), toolMessages.size());
+        StringBuilder allErrors = new StringBuilder();
+        for (int i = 0; i < invalidCalls.size(); i++) {
+            LlmMessage tool = toolMessages.get(i);
+            assertEquals(invalidCalls.get(i).id(), tool.toolCallId());
+            JsonNode error = Json.parse(tool.content());
+            assertTrue(error.has("error") && !error.get("error").asText().isBlank());
+            allErrors.append(tool.content()).append('\n');
+            String content = tool.content();
+            assertFalse(content.contains(llmSecret));
+            assertFalse(content.contains(basalamSecret));
+            assertFalse(content.contains(refreshSecret));
+            assertFalse(content.contains(argMarker));
+            assertFalse(content.contains("Bearer"));
+        }
+        String errors = allErrors.toString();
+        assertTrue(errors.contains("Unknown field"));
+        assertTrue(errors.contains("Invalid JSON arguments"));
+        assertTrue(errors.contains("Persian"));
+        assertTrue(errors.contains("rows must be between 1 and 50"));
+        assertTrue(errors.contains("start must be between 0 and 1000"));
+        assertTrue(errors.contains("product_id must be a positive integer"));
+        assertTrue(errors.contains("Unknown tool"));
+        assertTrue(errors.contains("at most 3 products may be recommended"));
+        assertTrue(errors.contains("duplicate product_id in recommendations"));
+
+        LlmMessage assistantWithCalls = session.history.stream()
+                .filter(m -> "assistant".equals(m.role()) && !m.toolCalls().isEmpty())
+                .findFirst().orElseThrow();
+        assertEquals(
+                invalidCalls.stream().map(LlmToolCall::id).toList(),
+                assistantWithCalls.toolCalls().stream().map(LlmToolCall::id).toList());
+        assertEquals(session.history.size(), llm.requests.get(1).messages().size());
+    }
+
+    @Test
+    void validCallsForEveryRegisteredToolPreserveIdsAndHistory() {
+        AppConfig config = TestData.config().build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        api.searchResults.add(TestData.product(1, "کتاب هدیه", 150_000L));
+        api.categories.add(new Category(5, "دسته‌بندی", List.of()));
+
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> {
+            if (idx == 0) {
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("id-search", "search_products",
+                                FakeLlmClient.args("q", "هدیه", "rows", 1, "start", 0)));
+            }
+            if (idx == 1) {
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("id-cat", "list_categories", FakeLlmClient.args()),
+                        FakeLlmClient.call("id-detail", "get_product_details",
+                                FakeLlmClient.args("product_id", 1)),
+                        FakeLlmClient.call("id-ship", "get_shipping_info",
+                                FakeLlmClient.args("product_id", 1)));
+            }
+            if (idx == 2) {
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("id-ask", "ask_user",
+                                FakeLlmClient.args("question", "بودجه شما چقدر است؟")));
+            }
+            if (idx == 3) {
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("id-rec", "recommend",
+                                FakeLlmClient.args("products", List.of(
+                                        Map.of("product_id", 1, "reason", "مناسب و ارزان")))));
+            }
+            throw new AssertionError("unexpected LLM call " + idx);
+        });
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه");
+
+        assertTrue(session.awaitingUser);
+        assertEquals(AgentState.UNDERSTAND, session.state);
+        assertTrue(api.calls.contains("categories"));
+        assertTrue(api.calls.contains("details:1"));
+        assertTrue(api.calls.contains("shipping:1"));
+        assertTrue(api.searchQueries.contains("هدیه"));
+        assertEquals(List.of(1L), api.detailIds);
+
+        agent.handleUserReply(session, "تا ۳۰۰ هزار تومان");
+
+        assertEquals(AgentState.PRESENT, session.state);
+        assertEquals(1, session.recommendations.size());
+        assertEquals("مناسب و ارزان", session.recommendations.get(0).reason());
+        assertEquals(4, llm.requests.size());
+
+        List<String> assistantIds = new ArrayList<>();
+        List<String> toolResultIds = new ArrayList<>();
+        String askResult = null;
+        String recommendResult = null;
+        for (LlmMessage m : session.history) {
+            if ("assistant".equals(m.role())) {
+                for (LlmToolCall call : m.toolCalls()) {
+                    assistantIds.add(call.id());
+                }
+            }
+            if ("tool".equals(m.role())) {
+                toolResultIds.add(m.toolCallId());
+                if ("id-ask".equals(m.toolCallId())) askResult = m.content();
+                if ("id-rec".equals(m.toolCallId())) recommendResult = m.content();
+            }
+        }
+        assertEquals(List.of("id-search", "id-cat", "id-detail", "id-ship", "id-ask", "id-rec"),
+                assistantIds);
+        assertEquals(assistantIds, toolResultIds);
+        assertEquals("waiting_for_user", Json.parse(askResult).get("status").asText());
+        assertEquals("presented", Json.parse(recommendResult).get("status").asText());
+    }
+
+    @Test
+    void configuredLimitsAreReflectedInAgentSchemasAndValidation() {
+        AppConfig config = TestData.config()
+                .maxRecommendations(2)
+                .maxDetailFetches(2)
+                .build();
+        FakeBasalamApi api = new FakeBasalamApi();
+        for (long id = 1; id <= 3; id++) {
+            api.searchResults.add(TestData.product(id, "هدیه " + id, 100_000L));
+        }
+
+        AtomicReference<String> detailLimitError = new AtomicReference<>();
+        AtomicReference<String> recommendLimitError = new AtomicReference<>();
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> {
+            if (idx == 0) {
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("s", "search_products",
+                                FakeLlmClient.args("q", "هدیه")));
+            }
+            if (idx == 1) {
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("d1", "get_product_details",
+                                FakeLlmClient.args("product_id", 1)),
+                        FakeLlmClient.call("d2", "get_product_details",
+                                FakeLlmClient.args("product_id", 2)),
+                        FakeLlmClient.call("d3", "get_product_details",
+                                FakeLlmClient.args("product_id", 3)));
+            }
+            if (idx == 2) {
+                for (LlmMessage m : req.messages()) {
+                    if ("tool".equals(m.role()) && m.content() != null
+                            && m.content().contains("detail fetch limit")) {
+                        detailLimitError.set(m.content());
+                    }
+                }
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("r-too-many", "recommend",
+                                FakeLlmClient.args("products", List.of(
+                                        Map.of("product_id", 1, "reason", "مناسب"),
+                                        Map.of("product_id", 2, "reason", "خوب"),
+                                        Map.of("product_id", 3, "reason", "ارزان")))));
+            }
+            if (idx == 3) {
+                recommendLimitError.set(FakeLlmClient.lastToolContent(req));
+                return FakeLlmClient.toolCalls(10, 5,
+                        FakeLlmClient.call("r-ok", "recommend",
+                                FakeLlmClient.args("products", List.of(
+                                        Map.of("product_id", 1, "reason", "مناسب"),
+                                        Map.of("product_id", 2, "reason", "خوب")))));
+            }
+            throw new AssertionError("unexpected LLM call " + idx);
+        });
+
+        ShoppingAgent agent = agent(config, llm, api, new RecordingGateway(true));
+        AgentSession session = agent.newSession();
+        agent.startNewRequest(session, "هدیه تا ۲۰۰ هزار تومان");
+
+        assertEquals(AgentState.PRESENT, session.state);
+        assertEquals(2, session.recommendations.size());
+        assertEquals(2, api.detailIds.size());
+        assertTrue(detailLimitError.get() != null
+                && detailLimitError.get().contains("detail fetch limit reached (2)"));
+        assertTrue(recommendLimitError.get() != null
+                && recommendLimitError.get().contains("at most 2 products may be recommended"));
+
+        List<com.basalam.llm.LlmTool> tools = llm.requests.get(0).tools();
+        var detailsTool = tools.stream()
+                .filter(t -> "get_product_details".equals(t.name()))
+                .findFirst().orElseThrow();
+        assertTrue(detailsTool.description().contains("2 detail fetches"));
+        var recommendTool = tools.stream()
+                .filter(t -> "recommend".equals(t.name()))
+                .findFirst().orElseThrow();
+        JsonNode recommendSchema = Json.parse(Json.write(recommendTool.parameters()));
+        assertEquals(2, recommendSchema.path("properties").path("products").path("maxItems").asInt());
     }
 }

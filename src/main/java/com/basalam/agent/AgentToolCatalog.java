@@ -1,0 +1,123 @@
+package com.basalam.agent;
+
+import com.basalam.config.AppConfig;
+import com.basalam.llm.LlmTool;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Explicit allowlist and config-driven schemas for the tools exposed to the LLM.
+ */
+public final class AgentToolCatalog {
+    public enum Kind { READ, CONTROL }
+
+    public record ToolSpec(String name, Kind kind, LlmTool definition) {}
+
+    public static final String SEARCH_PRODUCTS = "search_products";
+    public static final String LIST_CATEGORIES = "list_categories";
+    public static final String GET_PRODUCT_DETAILS = "get_product_details";
+    public static final String GET_SHIPPING_INFO = "get_shipping_info";
+    public static final String ASK_USER = "ask_user";
+    public static final String RECOMMEND = "recommend";
+
+    private final List<LlmTool> tools;
+    private final Map<String, ToolSpec> specs;
+
+    public AgentToolCatalog(AppConfig config) {
+        Map<String, ToolSpec> byName = new LinkedHashMap<>();
+        List<LlmTool> definitions = new ArrayList<>();
+        add(byName, definitions, SEARCH_PRODUCTS, Kind.READ,
+                new LlmTool(SEARCH_PRODUCTS,
+                        "Search Basalam products. The query MUST be in Persian. Returns compact filtered product records (in-stock, within budget, deduplicated).",
+                        searchSchema()));
+        add(byName, definitions, LIST_CATEGORIES, Kind.READ,
+                new LlmTool(LIST_CATEGORIES,
+                        "List Basalam categories (trimmed tree) to refine searches.",
+                        objectSchema(Map.of(), List.of())));
+        add(byName, definitions, GET_PRODUCT_DETAILS, Kind.READ,
+                new LlmTool(GET_PRODUCT_DETAILS,
+                        "Fetch trimmed details for a product ID from the current search candidates. At most %d detail fetches per request."
+                                .formatted(config.maxDetailFetches),
+                        productIdSchema()));
+        add(byName, definitions, GET_SHIPPING_INFO, Kind.READ,
+                new LlmTool(GET_SHIPPING_INFO,
+                        "Fetch shipping zones and free-shipping thresholds for a candidate product. Shipping cost is unknown before an order exists.",
+                        productIdSchema()));
+        add(byName, definitions, ASK_USER, Kind.CONTROL,
+                new LlmTool(ASK_USER,
+                        "Ask the user at most one clarifying question in Persian, only if the answer would change the results.",
+                        objectSchema(Map.of(
+                                "question", Map.of("type", "string", "minLength", 1, "maxLength", 500)
+                        ), List.of("question"))));
+        add(byName, definitions, RECOMMEND, Kind.CONTROL,
+                new LlmTool(RECOMMEND,
+                        "Present the top 1-%d recommended products to the user, each with a one-line Persian reason. Only use candidate IDs whose details were fetched."
+                                .formatted(config.maxRecommendations),
+                        recommendSchema(config.maxRecommendations)));
+        this.specs = Collections.unmodifiableMap(byName);
+        this.tools = List.copyOf(definitions);
+    }
+
+    public List<LlmTool> tools() {
+        return tools;
+    }
+
+    public Optional<ToolSpec> find(String name) {
+        return name == null ? Optional.empty() : Optional.ofNullable(specs.get(name));
+    }
+
+    private static void add(Map<String, ToolSpec> byName, List<LlmTool> definitions,
+                            String name, Kind kind, LlmTool definition) {
+        byName.put(name, new ToolSpec(name, kind, definition));
+        definitions.add(definition);
+    }
+
+    private static Map<String, Object> searchSchema() {
+        return objectSchema(Map.of(
+                "q", Map.of("type", "string", "description", "Persian search query", "minLength", 1, "maxLength", 200),
+                "rows", Map.of("type", "integer", "minimum", 1, "maximum", 50, "default", 12),
+                "start", Map.of("type", "integer", "minimum", 0, "maximum", 1000, "default", 0)
+        ), List.of("q"));
+    }
+
+    private static Map<String, Object> productIdSchema() {
+        return objectSchema(Map.of(
+                "product_id", Map.of("type", "integer", "minimum", 1)
+        ), List.of("product_id"));
+    }
+
+    private static Map<String, Object> recommendSchema(int maxRecommendations) {
+        Map<String, Object> recItem = new LinkedHashMap<>();
+        recItem.put("type", "object");
+        recItem.put("properties", Map.of(
+                "product_id", Map.of("type", "integer", "minimum", 1),
+                "reason", Map.of("type", "string", "description", "One-line reason in Persian",
+                        "minLength", 1, "maxLength", 300)
+        ));
+        recItem.put("required", List.of("product_id", "reason"));
+        recItem.put("additionalProperties", false);
+        Map<String, Object> recProps = new LinkedHashMap<>();
+        recProps.put("products", Map.of("type", "array", "items", recItem,
+                "minItems", 1, "maxItems", maxRecommendations));
+        Map<String, Object> recSchema = new LinkedHashMap<>();
+        recSchema.put("type", "object");
+        recSchema.put("properties", recProps);
+        recSchema.put("required", List.of("products"));
+        recSchema.put("additionalProperties", false);
+        return recSchema;
+    }
+
+    private static Map<String, Object> objectSchema(Map<String, Object> properties, List<String> required) {
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("type", "object");
+        schema.put("properties", properties);
+        schema.put("required", required);
+        schema.put("additionalProperties", false);
+        return schema;
+    }
+}

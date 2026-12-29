@@ -12,7 +12,6 @@ import com.basalam.llm.LlmException;
 import com.basalam.llm.LlmMessage;
 import com.basalam.llm.LlmRequest;
 import com.basalam.llm.LlmResponse;
-import com.basalam.llm.LlmTool;
 import com.basalam.llm.LlmToolCall;
 import com.basalam.model.Category;
 import com.basalam.model.Invoice;
@@ -21,7 +20,6 @@ import com.basalam.model.ShippingInfo;
 import com.basalam.model.WalletBalance;
 import com.basalam.util.BudgetParser;
 import com.basalam.util.Json;
-import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -37,14 +35,13 @@ import java.util.concurrent.Executors;
 import java.util.function.LongSupplier;
 
 public class ShoppingAgent {
-    private static final List<LlmTool> TOOLS = buildTools();
-
     private final AppConfig config;
     private final LlmClient llm;
     private final BasalamApi api;
     private final CheckoutGateway gateway;
     private final PaymentService paymentService;
     private final LongSupplier nanoTime;
+    private final AgentToolCatalog toolCatalog;
 
     public ShoppingAgent(AppConfig config, LlmClient llm, BasalamApi api,
                          CheckoutGateway gateway, PaymentService paymentService) {
@@ -59,6 +56,7 @@ public class ShoppingAgent {
         this.gateway = gateway;
         this.paymentService = paymentService;
         this.nanoTime = nanoTime;
+        this.toolCatalog = new AgentToolCatalog(config);
     }
 
     public AgentSession newSession() {
@@ -342,7 +340,7 @@ public class ShoppingAgent {
                 }
                 LlmResponse response;
                 try {
-                    response = llm.chat(new LlmRequest(buildMessages(session), TOOLS));
+                    response = llm.chat(new LlmRequest(buildMessages(session), toolCatalog.tools()));
                 } catch (RuntimeException e) {
                     fail(session, "ارتباط با مدل زبانی ممکن نشد: " + safeMessage(e));
                     return;
@@ -422,61 +420,11 @@ public class ShoppingAgent {
         );
     }
 
-    private static List<LlmTool> buildTools() {
-        List<LlmTool> tools = new ArrayList<>();
-        tools.add(new LlmTool("search_products",
-                "Search Basalam products. The query MUST be in Persian. Returns compact filtered product records (in-stock, within budget, deduplicated).",
-                objectSchema(Map.of(
-                        "q", Map.of("type", "string", "description", "Persian search query"),
-                        "rows", Map.of("type", "integer", "minimum", 1, "maximum", 50, "default", 12),
-                        "start", Map.of("type", "integer", "minimum", 0, "maximum", 1000, "default", 0)
-                ), List.of("q"))));
-        tools.add(new LlmTool("list_categories",
-                "List Basalam categories (trimmed tree) to refine searches.",
-                objectSchema(Map.of(), List.of())));
-        tools.add(new LlmTool("get_product_details",
-                "Fetch trimmed details for a product ID from the current search candidates. At most 5 detail fetches per request.",
-                objectSchema(Map.of("product_id", Map.of("type", "integer")), List.of("product_id"))));
-        tools.add(new LlmTool("get_shipping_info",
-                "Fetch shipping zones and free-shipping thresholds for a candidate product. Shipping cost is unknown before an order exists.",
-                objectSchema(Map.of("product_id", Map.of("type", "integer")), List.of("product_id"))));
-        tools.add(new LlmTool("ask_user",
-                "Ask the user at most one clarifying question in Persian, only if the answer would change the results.",
-                objectSchema(Map.of("question", Map.of("type", "string")), List.of("question"))));
-        Map<String, Object> recItem = new LinkedHashMap<>();
-        recItem.put("type", "object");
-        recItem.put("properties", Map.of(
-                "product_id", Map.of("type", "integer"),
-                "reason", Map.of("type", "string", "description", "One-line reason in Persian")
-        ));
-        recItem.put("required", List.of("product_id", "reason"));
-        Map<String, Object> recProps = new LinkedHashMap<>();
-        recProps.put("products", Map.of("type", "array", "items", recItem, "minItems", 1, "maxItems", 3));
-        Map<String, Object> recSchema = new LinkedHashMap<>();
-        recSchema.put("type", "object");
-        recSchema.put("properties", recProps);
-        recSchema.put("required", List.of("products"));
-        recSchema.put("additionalProperties", false);
-        tools.add(new LlmTool("recommend",
-                "Present the top 1-3 recommended products to the user, each with a one-line Persian reason. Only use candidate IDs whose details were fetched.",
-                recSchema));
-        return List.copyOf(tools);
-    }
-
-    private static Map<String, Object> objectSchema(Map<String, Object> properties, List<String> required) {
-        Map<String, Object> schema = new LinkedHashMap<>();
-        schema.put("type", "object");
-        schema.put("properties", properties);
-        schema.put("required", required);
-        schema.put("additionalProperties", false);
-        return schema;
-    }
-
     // ---------------------------------------------------------------------
     // Tool execution
     // ---------------------------------------------------------------------
 
-    private record PreparedTool(LlmToolCall call, String name, JsonNode args, String error,
+    private record PreparedTool(LlmToolCall call, String name, AgentToolArguments.Validated args, String error,
                                 boolean readTool, CompletableFuture<Object> future) {}
 
     private void executeToolCalls(AgentSession session, List<LlmToolCall> calls) {
@@ -504,71 +452,67 @@ public class ShoppingAgent {
 
     private PreparedTool prepareTool(AgentSession session, LlmToolCall call, ExecutorService pool) {
         String name = call.name();
-        JsonNode args = parseArgs(call.argumentsJson());
-        if (args == null) {
-            return new PreparedTool(call, name, null, "Invalid JSON arguments; expected an object.", false, null);
+        AgentToolCatalog.ToolSpec spec = toolCatalog.find(name).orElse(null);
+        if (spec == null) {
+            return new PreparedTool(call, name, null, "Unknown tool: " + safeToolName(name), false, null);
+        }
+        AgentToolArguments.Validated args;
+        try {
+            args = AgentToolArguments.validate(spec.name(), call.argumentsJson(), config);
+        } catch (IllegalArgumentException e) {
+            return new PreparedTool(call, name, null, e.getMessage(), false, null);
         }
         try {
-            return switch (name) {
-                case "search_products" -> prepareSearch(call, args, pool);
-                case "list_categories" -> new PreparedTool(call, name, args, null, true,
-                        CompletableFuture.supplyAsync(api::listCategories, pool));
-                case "get_product_details" -> prepareDetails(session, call, args, pool);
-                case "get_shipping_info" -> prepareShipping(session, call, args, pool);
-                case "ask_user" -> {
-                    String q = requiredString(args, "question", 500);
-                    if (!containsPersianLetter(q)) {
-                        throw new IllegalArgumentException("question must be in Persian");
-                    }
-                    yield new PreparedTool(call, name, args, null, false, null);
-                }
-                case "recommend" -> {
-                    if (!args.has("products") || !args.path("products").isArray()) {
-                        throw new IllegalArgumentException("products array is required");
-                    }
-                    yield new PreparedTool(call, name, args, null, false, null);
-                }
-                default -> new PreparedTool(call, name, args, "Unknown tool: " + name, false, null);
-            };
+            if (spec.kind() == AgentToolCatalog.Kind.READ) {
+                return switch (name) {
+                    case AgentToolCatalog.SEARCH_PRODUCTS ->
+                            prepareSearch(call, (AgentToolArguments.Search) args, pool);
+                    case AgentToolCatalog.LIST_CATEGORIES -> new PreparedTool(call, name, args, null, true,
+                            CompletableFuture.supplyAsync(api::listCategories, pool));
+                    case AgentToolCatalog.GET_PRODUCT_DETAILS ->
+                            prepareDetails(session, call, (AgentToolArguments.ProductId) args, pool);
+                    case AgentToolCatalog.GET_SHIPPING_INFO ->
+                            prepareShipping(session, call, (AgentToolArguments.ProductId) args, pool);
+                    default -> new PreparedTool(call, name, args,
+                            "Unknown tool: " + safeToolName(name), false, null);
+                };
+            }
+            return new PreparedTool(call, name, args, null, false, null);
         } catch (IllegalArgumentException e) {
             return new PreparedTool(call, name, args, e.getMessage(), false, null);
         }
     }
 
-    private PreparedTool prepareSearch(LlmToolCall call, JsonNode args, ExecutorService pool) {
-        String q = requiredString(args, "q", 200);
-        if (!containsPersianLetter(q)) {
-            throw new IllegalArgumentException("search query q must be in Persian");
-        }
-        int rows = optionalInt(args, "rows", 12, 1, 50);
-        int start = optionalInt(args, "start", 0, 0, 1000);
-        return new PreparedTool(call, "search_products", args, null, true,
-                CompletableFuture.supplyAsync(() -> api.searchProducts(q, rows, start), pool));
+    private PreparedTool prepareSearch(LlmToolCall call, AgentToolArguments.Search args, ExecutorService pool) {
+        return new PreparedTool(call, AgentToolCatalog.SEARCH_PRODUCTS, args, null, true,
+                CompletableFuture.supplyAsync(() -> api.searchProducts(args.q(), args.rows(), args.start()), pool));
     }
 
-    private PreparedTool prepareDetails(AgentSession session, LlmToolCall call, JsonNode args, ExecutorService pool) {
-        long productId = requiredPositiveLong(args, "product_id");
+    private PreparedTool prepareDetails(AgentSession session, LlmToolCall call,
+                                        AgentToolArguments.ProductId args, ExecutorService pool) {
+        long productId = args.productId();
         if (!session.candidates.containsKey(productId)) {
             throw new IllegalArgumentException("product_id " + productId + " is not in the current search candidates; call search_products first");
         }
         if (session.detailedProducts.containsKey(productId)) {
-            return new PreparedTool(call, "get_product_details", args, null, true, null);
+            return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null, true, null);
         }
         if (!session.detailRequested.contains(productId)
                 && session.detailRequested.size() >= config.maxDetailFetches) {
             throw new IllegalArgumentException("detail fetch limit reached (" + config.maxDetailFetches + ")");
         }
         session.detailRequested.add(productId);
-        return new PreparedTool(call, "get_product_details", args, null, true,
+        return new PreparedTool(call, AgentToolCatalog.GET_PRODUCT_DETAILS, args, null, true,
                 CompletableFuture.supplyAsync(() -> api.getProductDetails(productId), pool));
     }
 
-    private PreparedTool prepareShipping(AgentSession session, LlmToolCall call, JsonNode args, ExecutorService pool) {
-        long productId = requiredPositiveLong(args, "product_id");
+    private PreparedTool prepareShipping(AgentSession session, LlmToolCall call,
+                                         AgentToolArguments.ProductId args, ExecutorService pool) {
+        long productId = args.productId();
         if (!session.candidates.containsKey(productId)) {
             throw new IllegalArgumentException("product_id " + productId + " is not in the current search candidates");
         }
-        return new PreparedTool(call, "get_shipping_info", args, null, true,
+        return new PreparedTool(call, AgentToolCatalog.GET_SHIPPING_INFO, args, null, true,
                 CompletableFuture.supplyAsync(() -> api.getShippingInfo(productId), pool));
     }
 
@@ -592,19 +536,21 @@ public class ShoppingAgent {
     }
 
     @SuppressWarnings("unchecked")
-    private String applyReadResult(AgentSession session, String name, JsonNode args, Object result) {
+    private String applyReadResult(AgentSession session, String name,
+                                   AgentToolArguments.Validated args, Object result) {
         return switch (name) {
-            case "search_products" -> {
-                String q = args.path("q").asText("");
+            case AgentToolCatalog.SEARCH_PRODUCTS -> {
+                AgentToolArguments.Search search = (AgentToolArguments.Search) args;
                 List<Product> products = result == null ? List.of() : (List<Product>) result;
-                yield applySearchResult(session, q, products);
+                yield applySearchResult(session, search.q(), products);
             }
-            case "list_categories" -> {
+            case AgentToolCatalog.LIST_CATEGORIES -> {
                 List<Category> categories = result == null ? List.of() : (List<Category>) result;
                 yield categoriesJson(categories);
             }
-            case "get_product_details" -> {
-                long productId = args.path("product_id").asLong();
+            case AgentToolCatalog.GET_PRODUCT_DETAILS -> {
+                AgentToolArguments.ProductId product = (AgentToolArguments.ProductId) args;
+                long productId = product.productId();
                 if (result == null) {
                     Product cached = session.detailedProducts.get(productId);
                     if (cached != null) {
@@ -616,8 +562,8 @@ public class ShoppingAgent {
                 }
                 yield applyDetailResult(session, productId, (Product) result);
             }
-            case "get_shipping_info" -> shippingJson((ShippingInfo) result);
-            default -> errorJson("Unknown read tool: " + name);
+            case AgentToolCatalog.GET_SHIPPING_INFO -> shippingJson((ShippingInfo) result);
+            default -> errorJson("Unknown read tool: " + safeToolName(name));
         };
     }
 
@@ -688,14 +634,14 @@ public class ShoppingAgent {
 
     private String executeControl(AgentSession session, PreparedTool p) {
         return switch (p.name()) {
-            case "ask_user" -> {
+            case AgentToolCatalog.ASK_USER -> {
                 if (session.askUserCount >= 1) {
                     yield errorJson("ask_user limit reached: at most one clarifying question per request");
                 }
-                String question = p.args().path("question").asText("");
+                AgentToolArguments.AskUser ask = (AgentToolArguments.AskUser) p.args();
                 session.askUserCount++;
                 session.awaitingUser = true;
-                session.assistantMessage = question;
+                session.assistantMessage = ask.question();
                 if (session.deadline != null) {
                     session.deadline.pause();
                 }
@@ -705,47 +651,22 @@ public class ShoppingAgent {
                 session.addProgress("در انتظار پاسخ شما به یک سؤال روشن‌کننده...");
                 yield Json.write(Map.of("status", "waiting_for_user"));
             }
-            case "recommend" -> recommend(session, p.args());
-            default -> errorJson("Unknown tool: " + p.name());
+            case AgentToolCatalog.RECOMMEND -> recommend(session, (AgentToolArguments.Recommend) p.args());
+            default -> errorJson("Unknown tool: " + safeToolName(p.name()));
         };
     }
 
-    private String recommend(AgentSession session, JsonNode args) {
-        JsonNode arr = args.path("products");
-        if (!arr.isArray() || arr.isEmpty()) {
-            return errorJson("products must be a non-empty array");
-        }
-        if (arr.size() > config.maxRecommendations) {
-            return errorJson("at most " + config.maxRecommendations + " products may be recommended");
-        }
+    private String recommend(AgentSession session, AgentToolArguments.Recommend args) {
         List<Recommendation> recs = new ArrayList<>();
-        java.util.Set<Long> ids = new java.util.HashSet<>();
-        for (JsonNode item : arr) {
-            if (!item.isObject()) {
-                return errorJson("each recommendation must be an object");
+        for (AgentToolArguments.RecommendationItem item : args.products()) {
+            long productId = item.productId();
+            if (!session.candidates.containsKey(productId)) {
+                return errorJson("product_id " + productId + " is not in current candidates");
             }
-            JsonNode pidNode = item.path("product_id");
-            if (!pidNode.isIntegralNumber() || pidNode.asLong() <= 0) {
-                return errorJson("each recommendation needs a positive integer product_id");
+            if (!session.detailedProducts.containsKey(productId)) {
+                return errorJson("fetch get_product_details for product_id " + productId + " before recommending it");
             }
-            long pid = pidNode.asLong();
-            if (!ids.add(pid)) {
-                return errorJson("duplicate product_id in recommendations");
-            }
-            if (!session.candidates.containsKey(pid)) {
-                return errorJson("product_id " + pid + " is not in current candidates");
-            }
-            if (!session.detailedProducts.containsKey(pid)) {
-                return errorJson("fetch get_product_details for product_id " + pid + " before recommending it");
-            }
-            String reason = item.path("reason").asText("");
-            if (reason.isBlank() || reason.length() > 300) {
-                return errorJson("each recommendation needs a one-line reason (max 300 chars)");
-            }
-            if (!containsPersianLetter(reason)) {
-                return errorJson("recommendation reason must be in Persian");
-            }
-            recs.add(new Recommendation(pid, reason.strip()));
+            recs.add(new Recommendation(productId, item.reason()));
         }
         session.recommendations.clear();
         session.recommendations.addAll(recs);
@@ -907,58 +828,19 @@ public class ShoppingAgent {
         return Json.write(out);
     }
 
-    private static JsonNode parseArgs(String json) {
-        try {
-            JsonNode node = Json.MAPPER.readTree(json == null || json.isBlank() ? "{}" : json);
-            return node != null && node.isObject() ? node : null;
-        } catch (Exception e) {
-            return null;
+    private static String safeToolName(String name) {
+        if (name == null) {
+            return "<unknown>";
         }
-    }
-
-    private static String requiredString(JsonNode args, String field, int maxLen) {
-        JsonNode v = args.path(field);
-        if (!v.isTextual() || v.asText().isBlank()) {
-            throw new IllegalArgumentException(field + " must be a non-empty string");
-        }
-        String s = v.asText().strip();
-        if (s.length() > maxLen) {
-            throw new IllegalArgumentException(field + " is too long");
-        }
-        return s;
-    }
-
-    private static int optionalInt(JsonNode args, String field, int fallback, int min, int max) {
-        JsonNode v = args.path(field);
-        if (v.isMissingNode() || v.isNull()) return fallback;
-        if (!v.isIntegralNumber()) {
-            throw new IllegalArgumentException(field + " must be an integer");
-        }
-        long val = v.asLong();
-        if (val < min || val > max) {
-            throw new IllegalArgumentException(field + " must be between " + min + " and " + max);
-        }
-        return (int) val;
-    }
-
-    private static long requiredPositiveLong(JsonNode args, String field) {
-        JsonNode v = args.path(field);
-        if (!v.isIntegralNumber() || v.asLong() <= 0) {
-            throw new IllegalArgumentException(field + " must be a positive integer");
-        }
-        return v.asLong();
-    }
-
-    private static boolean containsPersianLetter(String text) {
-        if (text == null) return false;
-        for (int i = 0; i < text.length(); ) {
-            int cp = text.codePointAt(i);
-            if ((cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)) {
-                return true;
+        String trimmed = name.strip();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < trimmed.length() && sb.length() < 64; i++) {
+            char c = trimmed.charAt(i);
+            if (!Character.isISOControl(c)) {
+                sb.append(c);
             }
-            i += Character.charCount(cp);
         }
-        return false;
+        return sb.length() == 0 ? "<unknown>" : sb.toString();
     }
 
     private static String errorJson(String message) {
