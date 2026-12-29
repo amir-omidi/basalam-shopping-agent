@@ -50,6 +50,15 @@ public class HttpBasalamApi implements BasalamApi {
                 .build();
     }
 
+    /**
+     * Single HTTP attempt seam used by tests to simulate transport failures/interruption
+     * deterministically. Production always delegates to the JDK {@link HttpClient}.
+     */
+    protected HttpResponse<String> dispatch(HttpRequest request, HttpResponse.BodyHandler<String> handler)
+            throws IOException, InterruptedException {
+        return http.send(request, handler);
+    }
+
     @Override
     public List<Product> searchProducts(String query, int rows, int start) {
         return searchProducts(query, rows, start, CancellationToken.none());
@@ -319,7 +328,8 @@ public class HttpBasalamApi implements BasalamApi {
                 } else {
                     rb.method(method, HttpRequest.BodyPublishers.noBody());
                 }
-                HttpResponse<String> response = http.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                HttpResponse<String> response = dispatch(rb.build(),
+                        HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
                 if (token.isCancelled() || Thread.currentThread().isInterrupted()) {
                     throw cancelledRequest(method, path);
                 }
@@ -338,6 +348,9 @@ public class HttpBasalamApi implements BasalamApi {
             } catch (HttpTimeoutException e) {
                 last = new BasalamException(BasalamException.Kind.TIMEOUT, "Basalam request timed out: " + method + " " + path, e);
             } catch (IOException e) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw cancelledRequest(method, path);
+                }
                 last = new BasalamException(BasalamException.Kind.NETWORK, "Basalam network error: " + method + " " + path, e);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -355,7 +368,7 @@ public class HttpBasalamApi implements BasalamApi {
                 }
             }
         }
-        if (token.isCancelled()) {
+        if (token.isCancelled() || Thread.currentThread().isInterrupted()) {
             throw cancelledRequest(method, path);
         }
         throw last == null ? new BasalamException(BasalamException.Kind.NETWORK, "Basalam request failed") : last;

@@ -87,9 +87,7 @@ public class ShoppingAgent implements AutoCloseable {
     public void startNewRequest(AgentSession session, String userText, OperationClaim claim) {
         try {
             synchronized (session) {
-                if (!isClaimActive(session, claim)) {
-                    throw new IllegalStateException("عملیات نشست دیگر فعال نیست.");
-                }
+                requireActiveClaim(session, claim);
                 session.resetForNewRequest();
                 session.originalRequest = userText == null ? "" : userText.strip();
                 OptionalLong budget = BudgetParser.parseToman(session.originalRequest);
@@ -114,7 +112,7 @@ public class ShoppingAgent implements AutoCloseable {
                 throw e;
             }
         } finally {
-            releaseOperation(claim);
+            releaseOwnedClaim(session, claim);
         }
     }
 
@@ -136,9 +134,7 @@ public class ShoppingAgent implements AutoCloseable {
     public void handleUserReply(AgentSession session, String replyText, OperationClaim claim) {
         try {
             synchronized (session) {
-                if (!isClaimActive(session, claim)) {
-                    throw new IllegalStateException("عملیات نشست دیگر فعال نیست.");
-                }
+                requireActiveClaim(session, claim);
                 validateReplyState(session);
                 String reply = replyText == null ? "" : replyText.strip();
                 if (reply.isEmpty()) {
@@ -164,7 +160,7 @@ public class ShoppingAgent implements AutoCloseable {
                 fail(session, ErrorSanitizer.unexpectedReplyFailure());
             }
         } finally {
-            releaseOperation(claim);
+            releaseOwnedClaim(session, claim);
         }
     }
 
@@ -183,15 +179,17 @@ public class ShoppingAgent implements AutoCloseable {
     public void selectProduct(AgentSession session, long productId) {
         OperationClaim claim = claimRequired(session);
         try {
-            selectProductInternal(session, productId);
+            selectProductInternal(session, productId, claim);
         } finally {
             releaseOperation(claim);
         }
     }
 
-    private void selectProductInternal(AgentSession session, long productId) {
+    private void selectProductInternal(AgentSession session, long productId, OperationClaim claim) {
         Product product;
+        long generation;
         synchronized (session) {
+            generation = requireActiveClaim(session, claim);
             if (session.state != AgentState.PRESENT) {
                 throw new IllegalStateException("محصول فقط در مرحله نمایش پیشنهادها قابل انتخاب است.");
             }
@@ -212,12 +210,18 @@ public class ShoppingAgent implements AutoCloseable {
                     ? sanitizeCheckoutMessage(e.getMessage())
                     : ErrorSanitizer.unexpectedCheckoutFailure();
             synchronized (session) {
+                if (!isClaimActive(session, claim) || session.runGeneration != generation) {
+                    throw new IllegalStateException("عملیات نشست دیگر فعال نیست.");
+                }
                 session.addProgress("انتخاب محصول ناموفق بود: " + message);
             }
             // Failure-atomic: leave the session in PRESENT with no partial selection.
             throw new IllegalStateException(message);
         }
         synchronized (session) {
+            if (!isClaimActive(session, claim) || session.runGeneration != generation) {
+                throw new IllegalStateException("عملیات نشست دیگر فعال نیست.");
+            }
             if (session.state != AgentState.PRESENT) {
                 throw new IllegalStateException("محصول فقط در مرحله نمایش پیشنهادها قابل انتخاب است.");
             }
@@ -232,14 +236,14 @@ public class ShoppingAgent implements AutoCloseable {
                     : "لطفاً محصول را در باسلام به سبد اضافه کنید و سفارش را بدون پرداخت ثبت کنید.");
         }
         if (gateway.isMock()) {
-            refreshCheckoutInternal(session);
+            refreshCheckoutInternal(session, claim);
         }
     }
 
     public void refreshCheckout(AgentSession session) {
         OperationClaim claim = claimRequired(session);
         try {
-            refreshCheckoutInternal(session);
+            refreshCheckoutInternal(session, claim);
         } finally {
             releaseOperation(claim);
         }
@@ -247,15 +251,17 @@ public class ShoppingAgent implements AutoCloseable {
 
     public void refreshCheckout(AgentSession session, OperationClaim claim) {
         try {
-            refreshCheckoutInternal(session);
+            refreshCheckoutInternal(session, claim);
         } finally {
-            releaseOperation(claim);
+            releaseOwnedClaim(session, claim);
         }
     }
 
-    private void refreshCheckoutInternal(AgentSession session) {
+    private void refreshCheckoutInternal(AgentSession session, OperationClaim claim) {
         Product product;
+        long generation;
         synchronized (session) {
+            generation = requireActiveClaim(session, claim);
             if (session.selectedProduct == null) {
                 throw new IllegalStateException("ابتدا یک محصول انتخاب کنید.");
             }
@@ -269,6 +275,13 @@ public class ShoppingAgent implements AutoCloseable {
             Invoice invoice = gateway.loadInvoiceForProduct(product);
             WalletBalance balance = gateway.loadWalletBalance();
             synchronized (session) {
+                if (!isClaimActive(session, claim) || session.runGeneration != generation) {
+                    return;
+                }
+                if (session.selectedProduct == null || session.selectedProduct.id() != product.id()
+                        || (session.state != AgentState.CHECKOUT && session.state != AgentState.CONFIRM_PAYMENT)) {
+                    return;
+                }
                 session.currentInvoice = invoice;
                 session.walletBalance = balance;
                 session.pendingConfirmation = paymentService.prepareConfirmation(session.id, product, invoice);
@@ -287,10 +300,18 @@ public class ShoppingAgent implements AutoCloseable {
             }
         } catch (CheckoutException e) {
             synchronized (session) {
+                if (!isClaimActive(session, claim) || session.runGeneration != generation
+                        || (session.state != AgentState.CHECKOUT && session.state != AgentState.CONFIRM_PAYMENT)) {
+                    return;
+                }
                 handleCheckoutFailure(session, sanitizeCheckoutMessage(e.getMessage()));
             }
         } catch (RuntimeException e) {
             synchronized (session) {
+                if (!isClaimActive(session, claim) || session.runGeneration != generation
+                        || (session.state != AgentState.CHECKOUT && session.state != AgentState.CONFIRM_PAYMENT)) {
+                    return;
+                }
                 handleCheckoutFailure(session, ErrorSanitizer.unexpectedCheckoutFailure());
             }
         }
@@ -311,7 +332,7 @@ public class ShoppingAgent implements AutoCloseable {
     public void confirmPayment(AgentSession session, String confirmationId) {
         OperationClaim claim = claimRequired(session);
         try {
-            confirmPaymentInternal(session, confirmationId);
+            confirmPaymentInternal(session, confirmationId, claim);
         } finally {
             releaseOperation(claim);
         }
@@ -319,16 +340,18 @@ public class ShoppingAgent implements AutoCloseable {
 
     public void confirmPayment(AgentSession session, String confirmationId, OperationClaim claim) {
         try {
-            confirmPaymentInternal(session, confirmationId);
+            confirmPaymentInternal(session, confirmationId, claim);
         } finally {
-            releaseOperation(claim);
+            releaseOwnedClaim(session, claim);
         }
     }
 
-    private void confirmPaymentInternal(AgentSession session, String confirmationId) {
+    private void confirmPaymentInternal(AgentSession session, String confirmationId, OperationClaim claim) {
         Product product;
         Invoice invoice;
+        long generation;
         synchronized (session) {
+            generation = requireActiveClaim(session, claim);
             if (session.state != AgentState.CONFIRM_PAYMENT) {
                 session.paymentMessage = "در این مرحله امکان پرداخت وجود ندارد.";
                 session.paymentOutcome = new PaymentService.PaymentOutcome(
@@ -363,6 +386,10 @@ public class ShoppingAgent implements AutoCloseable {
                 Invoice fresh = gateway.loadInvoiceForProduct(product);
                 boolean changed = false;
                 synchronized (session) {
+                    if (!isClaimActive(session, claim) || session.runGeneration != generation
+                            || session.state != AgentState.CONFIRM_PAYMENT) {
+                        return;
+                    }
                     if (fresh.id() != invoice.id() || !Objects.equals(fresh.amount(), invoice.amount())) {
                         session.currentInvoice = fresh;
                         session.pendingConfirmation = paymentService.prepareConfirmation(session.id, product, fresh);
@@ -377,6 +404,10 @@ public class ShoppingAgent implements AutoCloseable {
                 }
             } catch (RuntimeException e) {
                 synchronized (session) {
+                    if (!isClaimActive(session, claim) || session.runGeneration != generation
+                            || session.state != AgentState.CONFIRM_PAYMENT) {
+                        return;
+                    }
                     rejectWithoutPaying(session, PaymentService.OutcomeStatus.REJECTED_NEEDS_RECONFIRMATION,
                             "خواندن مجدد فاکتور ممکن نشد؛ پرداخت انجام نشد. لطفاً دوباره بررسی کنید.");
                 }
@@ -386,16 +417,30 @@ public class ShoppingAgent implements AutoCloseable {
 
         Long budgetToman;
         synchronized (session) {
+            if (!isClaimActive(session, claim) || session.runGeneration != generation
+                    || session.state != AgentState.CONFIRM_PAYMENT) {
+                return;
+            }
             budgetToman = session.budgetToman;
         }
         PaymentService.PaymentOutcome outcome = paymentService.confirm(
                 session.id, confirmationId, invoice, product, budgetToman,
                 () -> {
                     synchronized (session) {
+                        if (!isClaimActive(session, claim) || session.runGeneration != generation
+                                || session.state != AgentState.CONFIRM_PAYMENT) {
+                            throw new IllegalStateException("عملیات نشست دیگر فعال نیست.");
+                        }
                         session.transitionTo(AgentState.PAY);
                     }
                 });
         synchronized (session) {
+            if (!isClaimActive(session, claim) || session.runGeneration != generation) {
+                return;
+            }
+            if (session.state != AgentState.PAY && session.state != AgentState.CONFIRM_PAYMENT) {
+                return;
+            }
             session.paymentOutcome = outcome;
             session.paymentMessage = outcome.message();
             switch (outcome.status()) {
@@ -445,7 +490,7 @@ public class ShoppingAgent implements AutoCloseable {
     public void verifyPayment(AgentSession session) {
         OperationClaim claim = claimRequired(session);
         try {
-            verifyPaymentInternal(session);
+            verifyPaymentInternal(session, claim);
         } finally {
             releaseOperation(claim);
         }
@@ -453,16 +498,18 @@ public class ShoppingAgent implements AutoCloseable {
 
     public void verifyPayment(AgentSession session, OperationClaim claim) {
         try {
-            verifyPaymentInternal(session);
+            verifyPaymentInternal(session, claim);
         } finally {
-            releaseOperation(claim);
+            releaseOwnedClaim(session, claim);
         }
     }
 
-    private void verifyPaymentInternal(AgentSession session) {
+    private void verifyPaymentInternal(AgentSession session, OperationClaim claim) {
         Invoice invoice;
         Product product;
+        long generation;
         synchronized (session) {
+            generation = requireActiveClaim(session, claim);
             if (session.state != AgentState.VERIFY) {
                 return;
             }
@@ -474,6 +521,12 @@ public class ShoppingAgent implements AutoCloseable {
         }
         PaymentService.PaymentOutcome outcome = paymentService.verify(invoice, product, session.id);
         synchronized (session) {
+            if (!isClaimActive(session, claim) || session.runGeneration != generation
+                    || session.state != AgentState.VERIFY
+                    || session.selectedProduct == null || session.selectedProduct.id() != product.id()
+                    || session.currentInvoice == null || session.currentInvoice.id() != invoice.id()) {
+                return;
+            }
             session.paymentOutcome = outcome;
             session.paymentMessage = outcome.message();
             if (outcome.status() == PaymentService.OutcomeStatus.PAID) {
@@ -537,12 +590,35 @@ public class ShoppingAgent implements AutoCloseable {
         }
     }
 
+    private void releaseOwnedClaim(AgentSession session, OperationClaim claim) {
+        if (claim != null && claim.session == session) {
+            releaseOperation(claim);
+        }
+    }
+
     private static boolean isClaimActive(AgentSession session, OperationClaim claim) {
-        return claim != null && session.activeOperation == claim;
+        return claim != null && claim.session == session && session.activeOperation == claim;
+    }
+
+    /** Caller must hold {@code synchronized (session)}. */
+    private static long requireActiveClaim(AgentSession session, OperationClaim claim) {
+        if (!isClaimActive(session, claim)) {
+            throw new IllegalStateException("عملیات نشست دیگر فعال نیست.");
+        }
+        return session.runGeneration;
     }
 
     public void recordRequestAsyncFailure(AgentSession session, String sanitizedMessage) {
         synchronized (session) {
+            fail(session, sanitizedMessage);
+        }
+    }
+
+    public void recordRequestAsyncFailure(AgentSession session, OperationClaim claim, String sanitizedMessage) {
+        synchronized (session) {
+            if (!isClaimActive(session, claim)) {
+                return;
+            }
             fail(session, sanitizedMessage);
         }
     }
@@ -555,8 +631,30 @@ public class ShoppingAgent implements AutoCloseable {
         }
     }
 
+    public void recordCheckoutAsyncFailure(AgentSession session, OperationClaim claim, String sanitizedMessage) {
+        synchronized (session) {
+            if (!isClaimActive(session, claim)) {
+                return;
+            }
+            session.checkoutMessage = sanitizedMessage;
+            session.addProgress(sanitizedMessage);
+            session.touch();
+        }
+    }
+
     public void recordPaymentAsyncFailure(AgentSession session, String sanitizedMessage) {
         synchronized (session) {
+            session.paymentMessage = sanitizedMessage;
+            session.addProgress(sanitizedMessage);
+            session.touch();
+        }
+    }
+
+    public void recordPaymentAsyncFailure(AgentSession session, OperationClaim claim, String sanitizedMessage) {
+        synchronized (session) {
+            if (!isClaimActive(session, claim)) {
+                return;
+            }
             session.paymentMessage = sanitizedMessage;
             session.addProgress(sanitizedMessage);
             session.touch();

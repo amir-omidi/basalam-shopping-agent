@@ -87,6 +87,14 @@ class LlmTimeoutContractTest {
     }
 
     @Test
+    void timeoutOverloadIsRequiredAbstractContractWithoutTimeoutIgnoringFallback() throws Exception {
+        java.lang.reflect.Method method = LlmClient.class.getMethod("chat", LlmRequest.class, long.class);
+        assertTrue(java.lang.reflect.Modifier.isAbstract(method.getModifiers()),
+                "chat(request, timeoutMs) must remain required so no provider silently ignores the budget");
+        assertFalse(method.isDefault(), "a default timeout overload would allow unbounded fallback");
+    }
+
+    @Test
     void callerTimeoutBudgetClampsSlowHttpRequest() throws Exception {
         CountDownLatch received = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);

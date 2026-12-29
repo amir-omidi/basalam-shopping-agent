@@ -194,7 +194,7 @@ class ToolHistoryIntegrityTest {
             assertEquals(AgentState.PRESENT, session.state);
             assertPairedHistory(session, List.of("s1", "prep-fail", "c1"));
             assertFalse(toolResult(session, "s1").has("error"));
-            assertEquals(ErrorSanitizer.toolError(new RuntimeException()), 
+            assertEquals(ErrorSanitizer.toolError(new RuntimeException()),
                     toolResult(session, "prep-fail").get("error").asText());
             assertFalse(toolResult(session, "c1").has("error"));
             assertEquals(List.of("هدیه"), List.copyOf(api.searchQueries));

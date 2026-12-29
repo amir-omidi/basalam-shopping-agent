@@ -9,21 +9,33 @@ import java.util.function.LongSupplier;
  * interrupt blocking tasks and clamp transport timeouts.
  */
 public final class CancellationToken {
-    private static final CancellationToken NONE = new CancellationToken(null);
+    private static final CancellationToken NONE = new CancellationToken(null, true);
 
     private final LongSupplier remainingMsSupplier;
     private final AtomicBoolean cancelled = new AtomicBoolean();
+    private final boolean immutableNoop;
 
     public CancellationToken(LongSupplier remainingMsSupplier) {
-        this.remainingMsSupplier = remainingMsSupplier;
+        this(remainingMsSupplier, false);
     }
 
+    private CancellationToken(LongSupplier remainingMsSupplier, boolean immutableNoop) {
+        this.remainingMsSupplier = remainingMsSupplier;
+        this.immutableNoop = immutableNoop;
+    }
+
+    /**
+     * Shared unbounded, never-cancelled token. It is immutable: calling {@link #cancel()}
+     * on it is a no-op and can never poison other callers using {@link #none()}.
+     */
     public static CancellationToken none() {
         return NONE;
     }
 
     public void cancel() {
-        cancelled.set(true);
+        if (!immutableNoop) {
+            cancelled.set(true);
+        }
     }
 
     public boolean isExplicitlyCancelled() {

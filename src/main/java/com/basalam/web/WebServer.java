@@ -151,7 +151,7 @@ public class WebServer {
                 try {
                     agent.startNewRequest(session, text, claim);
                 } catch (RuntimeException e) {
-                    agent.recordRequestAsyncFailure(session, ErrorSanitizer.unexpectedRequestFailure());
+                    agent.recordRequestAsyncFailure(session, claim, ErrorSanitizer.unexpectedRequestFailure());
                 } finally {
                     agent.releaseOperation(claim);
                 }
@@ -181,31 +181,35 @@ public class WebServer {
             return;
         }
         ShoppingAgent.OperationClaim claim;
+        String conflictError = null;
         synchronized (session) {
             if (!session.awaitingUser
                     || session.state != AgentState.UNDERSTAND
                     || session.pendingQuestionId == null
                     || session.pendingQuestionId.isBlank()) {
-                sendJson(exchange, 409, Map.of("error", "در حال حاضر پرسشی در انتظار پاسخ نیست."));
-                return;
-            }
-            if (session.deadline != null
+                conflictError = "در حال حاضر پرسشی در انتظار پاسخ نیست.";
+                claim = null;
+            } else if (session.deadline != null
                     && (session.deadline.softExpired() || session.deadline.hardExpired())) {
-                sendJson(exchange, 409, Map.of("error", "مهلت پاسخ به این پرسش تمام شده است."));
-                return;
+                conflictError = "مهلت پاسخ به این پرسش تمام شده است.";
+                claim = null;
+            } else {
+                claim = agent.tryClaimOperation(session);
+                if (claim == null) {
+                    conflictError = "درخواست قبلی هنوز در حال پردازش است.";
+                }
             }
-            claim = agent.tryClaimOperation(session);
-            if (claim == null) {
-                sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
-                return;
-            }
+        }
+        if (conflictError != null) {
+            sendJson(exchange, 409, Map.of("error", conflictError));
+            return;
         }
         try {
             executor.submit(() -> {
                 try {
                     agent.handleUserReply(session, text, claim);
                 } catch (RuntimeException e) {
-                    agent.recordRequestAsyncFailure(session, ErrorSanitizer.unexpectedReplyFailure());
+                    agent.recordRequestAsyncFailure(session, claim, ErrorSanitizer.unexpectedReplyFailure());
                 } finally {
                     agent.releaseOperation(claim);
                 }
@@ -258,7 +262,7 @@ public class WebServer {
                 try {
                     agent.refreshCheckout(session, claim);
                 } catch (RuntimeException e) {
-                    agent.recordCheckoutAsyncFailure(session, ErrorSanitizer.unexpectedCheckoutFailure());
+                    agent.recordCheckoutAsyncFailure(session, claim, ErrorSanitizer.unexpectedCheckoutFailure());
                 } finally {
                     agent.releaseOperation(claim);
                 }
@@ -293,7 +297,7 @@ public class WebServer {
                 try {
                     agent.confirmPayment(session, confirmationId, claim);
                 } catch (RuntimeException e) {
-                    agent.recordPaymentAsyncFailure(session, ErrorSanitizer.unexpectedPaymentFailure());
+                    agent.recordPaymentAsyncFailure(session, claim, ErrorSanitizer.unexpectedPaymentFailure());
                 } finally {
                     agent.releaseOperation(claim);
                 }
@@ -323,7 +327,7 @@ public class WebServer {
                 try {
                     agent.verifyPayment(session, claim);
                 } catch (RuntimeException e) {
-                    agent.recordPaymentAsyncFailure(session, ErrorSanitizer.unexpectedPaymentVerificationFailure());
+                    agent.recordPaymentAsyncFailure(session, claim, ErrorSanitizer.unexpectedPaymentVerificationFailure());
                 } finally {
                     agent.releaseOperation(claim);
                 }
