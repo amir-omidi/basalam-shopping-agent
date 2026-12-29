@@ -1,0 +1,68 @@
+{
+  "data": [
+    {
+      "id": 301,
+      "title": "Synthetic List Product",
+      "price": 150000,
+      "primary_price": 170000,
+      "discount": {
+        "amount": 20000,
+        "percent": 11.76,
+        "label": "synthetic"
+      },
+      "photo": {
+        "id": 1,
+        "original": "https://example.test/synthetic/301-original.jpg",
+        "xs": "https://example.test/synthetic/301-xs.jpg",
+        "sm": "https://example.test/synthetic/301-sm.jpg",
+        "md": "https://example.test/synthetic/301-md.jpg",
+        "lg": "https://example.test/synthetic/301-lg.jpg"
+      },
+      "photos": null,
+      "status": {"id": 1, "title": "synthetic-status"},
+      "vendor": {"id": 31, "identifier": "synthetic-vendor-31", "title": "Synthetic List Vendor"},
+      "summary": "Synthetic list summary",
+      "description": "Synthetic list description",
+      "category": {"id": 8, "title": "Synthetic List Category"},
+      "inventory": 6,
+      "net_weight": 100,
+      "created_at": null,
+      "updated_at": null,
+      "preparation_day": 2,
+      "url": "https://basalam.com/p/301",
+      "published": true,
+      "review_count": 8,
+      "rating": 4.5,
+      "can_add_to_cart": true,
+      "has_variation": false
+    },
+    {
+      "id": 302,
+      "title": "Synthetic Zero/Null Product",
+      "price": 0,
+      "primary_price": null,
+      "discount": null,
+      "photo": null,
+      "photos": null,
+      "status": {"id": 2, "title": "synthetic-status-2"},
+      "vendor": {"id": 32, "identifier": "synthetic-vendor-32", "title": "Synthetic List Vendor 2"},
+      "summary": null,
+      "description": null,
+      "category": null,
+      "inventory": 0,
+      "net_weight": 0,
+      "created_at": null,
+      "updated_at": null,
+      "preparation_day": null,
+      "url": null,
+      "published": false,
+      "review_count": null,
+      "rating": null,
+      "can_add_to_cart": false,
+      "has_variation": true
+    }
+  ],
+  "next_cursor": 302,
+  "per_page": 2,
+  "result_count": 2
+}

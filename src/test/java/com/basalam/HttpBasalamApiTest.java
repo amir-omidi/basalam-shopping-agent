@@ -9,6 +9,7 @@ import com.basalam.model.CustomerOrder;
 import com.basalam.model.Invoice;
 import com.basalam.model.PaymentCallResult;
 import com.basalam.model.Product;
+import com.basalam.model.ProductVariant;
 import com.basalam.model.ShippingInfo;
 import com.basalam.model.UserProfile;
 import com.basalam.support.TestData;
@@ -154,6 +155,11 @@ class HttpBasalamApiTest {
         assertEquals(101L, p.id());
         assertEquals("فنجان سرامیکی دست‌ساز", p.title());
         assertEquals(250_000L, p.price());
+        assertEquals(250_000L, p.primaryPrice());
+        assertNull(p.discount());
+        assertNull(p.description());
+        assertNull(p.published());
+        assertNull(p.variants());
         assertEquals(4.6, p.rating());
         assertEquals(7, p.inventory());
         assertEquals("فروشگاه نمونه", p.vendorName());
@@ -363,6 +369,317 @@ class HttpBasalamApiTest {
     }
 
     @Test
+    void parsesDocumentedProductListFieldsFromSyntheticCursorFixture() {
+        respond("POST", "/v1/products/search", 200, "{}");
+        respond("GET", "/v2/products", 200, fixture("synthetic_products_v2_documented.json"));
+        HttpBasalamApi api = api(0, 2000);
+
+        List<Product> products = api.searchProducts("synthetic", 2, 0);
+
+        assertEquals(2, products.size());
+        Product first = products.get(0);
+        assertEquals(301L, first.id());
+        assertEquals("Synthetic List Product", first.title());
+        assertEquals(150_000L, first.price());
+        assertEquals(170_000L, first.primaryPrice());
+        assertNotNull(first.discount());
+        assertEquals(20_000L, first.discount().get("amount").asLong());
+        assertEquals(11.76, first.discount().get("percent").asDouble());
+        assertEquals("synthetic", first.discount().get("label").asText());
+        assertEquals(4.5, first.rating());
+        assertEquals(8, first.reviewCount());
+        assertEquals(6, first.inventory());
+        assertEquals(Boolean.TRUE, first.canAddToCart());
+        assertNull(first.saleable());
+        assertNull(first.showable());
+        assertNull(first.available());
+        assertEquals(Boolean.TRUE, first.published());
+        assertEquals(Boolean.FALSE, first.hasVariation());
+        assertNull(first.hasSelectableVariation());
+        assertEquals("https://example.test/synthetic/301-md.jpg", first.imageUrl());
+        assertEquals("https://basalam.com/p/301", first.productUrl());
+        assertEquals("Synthetic List Vendor", first.vendorName());
+        assertEquals(31L, first.vendorId());
+        assertEquals("Synthetic List Category", first.categoryTitle());
+        assertEquals(2, first.preparationDays());
+        assertNull(first.freeShipping());
+        assertNull(first.shippingIllegalIran());
+        assertNull(first.shippingIllegalSameCity());
+        assertEquals("Synthetic list summary", first.summary());
+        assertEquals("Synthetic list description", first.description());
+        assertNull(first.variants());
+        assertFalse(first.detailLoaded());
+
+        Product second = products.get(1);
+        assertEquals(302L, second.id());
+        assertEquals(0L, second.price());
+        assertNull(second.primaryPrice());
+        assertNull(second.discount());
+        assertNull(second.rating());
+        assertNull(second.reviewCount());
+        assertEquals(0, second.inventory());
+        assertEquals(Boolean.FALSE, second.canAddToCart());
+        assertEquals(Boolean.FALSE, second.published());
+        assertEquals(Boolean.TRUE, second.hasVariation());
+        assertNull(second.hasSelectableVariation());
+        assertNull(second.summary());
+        assertNull(second.description());
+        assertNull(second.preparationDays());
+        assertNull(second.productUrl());
+        assertNull(second.imageUrl());
+    }
+
+    @Test
+    void parsesDocumentedDetailFieldsAndVariantsFromSyntheticFixture() {
+        respond("GET", "/v1/products/303", 200, fixture("synthetic_product_detail_documented.json"));
+        HttpBasalamApi api = api(0, 2000);
+
+        Product p = api.getProductDetails(303);
+
+        assertEquals(303L, p.id());
+        assertEquals("Synthetic Detail Product", p.title());
+        assertEquals(180_000L, p.price());
+        assertEquals(200_000L, p.primaryPrice());
+        assertNotNull(p.discount());
+        assertEquals(20_000L, p.discount().get("amount").asLong());
+        assertEquals("synthetic-detail", p.discount().get("label").asText());
+        assertEquals("Synthetic detail summary", p.summary());
+        assertEquals("Synthetic detail description", p.description());
+        assertEquals(4.7, p.rating());
+        assertEquals(21, p.reviewCount());
+        assertEquals(9, p.inventory());
+        assertEquals(4, p.variantStock());
+        assertEquals(Boolean.TRUE, p.canAddToCart());
+        assertEquals(Boolean.TRUE, p.saleable());
+        assertEquals(Boolean.FALSE, p.showable());
+        assertEquals(Boolean.TRUE, p.available());
+        assertNull(p.published());
+        assertNull(p.hasVariation());
+        assertEquals(Boolean.TRUE, p.hasSelectableVariation());
+        assertEquals("https://example.test/synthetic/303-md.jpg", p.imageUrl());
+        assertEquals("Synthetic Detail Vendor", p.vendorName());
+        assertEquals(30L, p.vendorId());
+        assertEquals("Synthetic Detail Category", p.categoryTitle());
+        assertEquals(3, p.preparationDays());
+        assertEquals(Boolean.FALSE, p.freeShipping());
+        assertEquals(Boolean.FALSE, p.shippingIllegalIran());
+        assertEquals(Boolean.TRUE, p.shippingIllegalSameCity());
+        assertTrue(p.detailLoaded());
+
+        assertEquals(2, p.variants().size());
+        ProductVariant first = p.variants().get(0);
+        assertEquals(501L, first.id());
+        assertEquals(4, first.stock());
+        assertEquals(175_000L, first.price());
+        assertEquals(195_000L, first.primaryPrice());
+        assertEquals("SYN-303-A", first.sku());
+        assertEquals(20_000L, first.discount().get("amount").asLong());
+        assertEquals("synthetic-variant", first.discount().get("label").asText());
+        assertEquals(2, first.properties().size());
+        ProductVariant.PropertyValue color = first.properties().get(0);
+        assertEquals(1L, color.property().id());
+        assertEquals("Color", color.property().title());
+        assertEquals(11L, color.value().id());
+        assertEquals("Red", color.value().title());
+        assertEquals("red", color.value().value());
+        ProductVariant.PropertyValue size = first.properties().get(1);
+        assertEquals(2L, size.property().id());
+        assertEquals("Size", size.property().title());
+        assertEquals(22L, size.value().id());
+        assertEquals("Large", size.value().title());
+        assertNull(size.value().value());
+
+        ProductVariant second = p.variants().get(1);
+        assertEquals(502L, second.id());
+        assertEquals(0, second.stock());
+        assertNull(second.price());
+        assertNull(second.primaryPrice());
+        assertNull(second.sku());
+        assertNull(second.discount());
+        assertTrue(second.properties().isEmpty());
+    }
+
+    @Test
+    void missingAndNullFieldsRemainDistinguishableFromFalseAndZero() {
+        respond("POST", "/v1/products/search", 200, "{}");
+        respond("GET", "/v2/products", 200, """
+                {"data":[
+                  {"id":601,"title":"Missing optional fields","price":500},
+                  {"id":602,"title":"Explicit null and false","price":0,"primary_price":null,
+                   "discount":null,"published":null,"has_variation":null,"can_add_to_cart":false,
+                   "inventory":0,"description":null,"is_showable":true,"is_available":true,
+                   "has_selectable_variation":true}
+                ]}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        List<Product> list = api.searchProducts("synthetic", 2, 0);
+        Product missing = list.get(0);
+        assertEquals(500L, missing.price());
+        assertNull(missing.primaryPrice());
+        assertNull(missing.discount());
+        assertNull(missing.published());
+        assertNull(missing.hasVariation());
+        assertNull(missing.canAddToCart());
+        assertNull(missing.inventory());
+        assertNull(missing.variants());
+        assertNull(missing.published());
+        // Fields documented only for detail responses stay unknown on list items.
+        assertNull(missing.showable());
+        assertNull(missing.available());
+        assertNull(missing.hasSelectableVariation());
+
+        Product explicit = list.get(1);
+        assertEquals(0L, explicit.price());
+        assertNull(explicit.primaryPrice());
+        assertNull(explicit.discount());
+        assertEquals(Boolean.FALSE, explicit.canAddToCart());
+        assertEquals(0, explicit.inventory());
+        assertNull(explicit.published());
+        assertNull(explicit.hasVariation());
+        assertNull(explicit.showable());
+        assertNull(explicit.available());
+        assertNull(explicit.hasSelectableVariation());
+
+        respond("GET", "/v1/products/603", 200, """
+                {"id":603,"title":"Null detail fields","price":null,"primary_price":null,
+                 "discount":null,"is_saleable":false,"is_showable":null,"is_available":false,
+                 "can_add_to_cart":null,"has_selectable_variation":null,"published":true,
+                 "has_variation":true,"variants":[
+                   {"id":701,"properties":[]},
+                   {"id":702,"stock":0,"properties":[]}
+                 ]}
+                """);
+        Product detail = api.getProductDetails(603);
+        assertNull(detail.price());
+        assertNull(detail.primaryPrice());
+        assertNull(detail.discount());
+        assertNull(detail.vendorName());
+        assertNull(detail.categoryTitle());
+        assertEquals(Boolean.FALSE, detail.saleable());
+        assertNull(detail.showable());
+        assertEquals(Boolean.FALSE, detail.available());
+        assertNull(detail.canAddToCart());
+        assertNull(detail.hasSelectableVariation());
+        // Fields documented only for list responses stay unknown on detail responses.
+        assertNull(detail.published());
+        assertNull(detail.hasVariation());
+        assertEquals(2, detail.variants().size());
+        assertNull(detail.variants().get(0).stock());
+        assertEquals(0, detail.variants().get(1).stock());
+        assertNull(detail.variantStock(), "missing variant stock makes the aggregate unknown");
+    }
+
+    @Test
+    void invalidVendorAndCategoryTitlesParseAsNull() {
+        respond("GET", "/v1/products/703", 200, """
+                {"id":703,"title":"Invalid vendor and category titles","price":5000,
+                 "vendor":{"id":43,"title":123},
+                 "category":{"id":9,"title":"   "}}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        Product detail = api.getProductDetails(703);
+        assertNull(detail.vendorName());
+        assertNull(detail.categoryTitle());
+        assertEquals(43L, detail.vendorId());
+    }
+
+    @Test
+    void mergeDetailPreservesListCategoryWhenParsedDetailCategoryIsNull() {
+        respond("POST", "/v1/products/search", 200, "{}");
+        respond("GET", "/v2/products", 200, """
+                {"data":[{"id":701,"title":"List category product","price":120000,
+                  "vendor":{"id":41,"title":"List Vendor"},
+                  "category":{"id":7,"title":"List Category"}}]}
+                """);
+        respond("GET", "/v1/products/701", 200, """
+                {"id":701,"title":"Detail with null category","price":110000,
+                 "vendor":{"id":41,"title":"List Vendor"},"category":null}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        Product listProduct = api.searchProducts("synthetic", 1, 0).get(0);
+        Product detail = api.getProductDetails(701);
+        assertNull(detail.categoryTitle());
+        Product merged = listProduct.mergeDetail(detail);
+
+        assertEquals("List Category", merged.categoryTitle());
+        assertEquals("List Vendor", merged.vendorName());
+    }
+
+    @Test
+    void mergeDetailPreservesListVendorWhenParsedDetailVendorIsMissing() {
+        respond("POST", "/v1/products/search", 200, "{}");
+        respond("GET", "/v2/products", 200, """
+                {"data":[{"id":702,"title":"List vendor product","price":120000,
+                  "vendor":{"id":42,"title":"List Vendor"},
+                  "category":{"id":8,"title":"List Category"}}]}
+                """);
+        respond("GET", "/v1/products/702", 200, """
+                {"id":702,"title":"Detail with missing vendor","price":110000,
+                 "category":{"id":8,"title":"List Category"}}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        Product listProduct = api.searchProducts("synthetic", 1, 0).get(0);
+        Product detail = api.getProductDetails(702);
+        assertNull(detail.vendorName());
+        Product merged = listProduct.mergeDetail(detail);
+
+        assertEquals("List Vendor", merged.vendorName());
+        assertEquals("List Category", merged.categoryTitle());
+    }
+
+    @Test
+    void privateVendorFieldsNeverEnterProductRepresentation() {
+        respond("POST", "/v1/products/search", 200, "{}");
+        respond("GET", "/v2/products", 200, fixture("synthetic_products_v2_private_vendor.json"));
+        HttpBasalamApi api = api(0, 2000);
+
+        Product listProduct = api.searchProducts("synthetic", 1, 0).get(0);
+        assertEquals(401L, listProduct.id());
+        assertEquals("Synthetic Private Vendor", listProduct.vendorName());
+        assertEquals(40L, listProduct.vendorId());
+        assertNoPrivateVendorSecrets(listProduct);
+
+        respond("GET", "/v1/products/401", 200, """
+                {"id":401,"title":"Synthetic Private Vendor Detail","price":99000,
+                 "vendor":{"id":40,"title":"Synthetic Private Vendor",
+                   "mobile":"09121112233","address":"Synthetic private address",
+                   "sheba_number":"IR123456789012345678901234",
+                   "sheba_owner":"Synthetic Sheba Owner",
+                   "credit_card_number":"6037-0000-0000-0000",
+                   "postal_code":"1234567890","email":"private-vendor@example.test",
+                   "secondary_tel":"02100000000",
+                   "legal_data":{"secret":"synthetic-legal-secret"}},
+                 "is_saleable":true,"is_showable":true,"is_available":true,
+                 "can_add_to_cart":true,"variants":[]}
+                """);
+        Product detailProduct = api.getProductDetails(401);
+        assertEquals("Synthetic Private Vendor", detailProduct.vendorName());
+        assertEquals(40L, detailProduct.vendorId());
+        assertNoPrivateVendorSecrets(detailProduct);
+    }
+
+    private static void assertNoPrivateVendorSecrets(Product product) {
+        String serialized = Json.write(product);
+        for (String secret : List.of(
+                "09121112233",
+                "private-vendor@example.test",
+                "IR123456789012345678901234",
+                "6037-0000-0000-0000",
+                "Synthetic private address",
+                "Synthetic Sheba Owner",
+                "1234567890",
+                "02100000000",
+                "synthetic-legal-secret")) {
+            assertFalse(serialized.contains(secret), "private vendor field leaked: " + secret);
+            assertFalse(product.toString().contains(secret), "private vendor field leaked: " + secret);
+        }
+    }
+
+    @Test
     void parsesDetailsCategoriesShippingUserAndWallet() {
         respond("GET", "/v1/products/101", 200, fixture("product_detail.json"));
         respond("GET", "/v1/categories", 200, fixture("categories.json"));
@@ -374,9 +691,17 @@ class HttpBasalamApiTest {
         Product detail = api.getProductDetails(101);
         assertEquals(101L, detail.id());
         assertEquals(250_000L, detail.price());
+        assertEquals(250_000L, detail.primaryPrice());
+        assertNull(detail.discount());
+        assertNotNull(detail.description());
         assertTrue(detail.detailLoaded());
         assertEquals(Boolean.TRUE, detail.saleable());
+        assertEquals(Boolean.TRUE, detail.showable());
+        assertEquals(Boolean.TRUE, detail.available());
+        assertEquals(Boolean.FALSE, detail.hasSelectableVariation());
         assertEquals(Boolean.TRUE, detail.canAddToCart());
+        assertTrue(detail.variants().isEmpty());
+        assertNull(detail.variantStock());
         assertEquals(Boolean.FALSE, detail.shippingIllegalIran());
         assertEquals(2, detail.preparationDays());
 

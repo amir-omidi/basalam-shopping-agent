@@ -7,6 +7,7 @@ import com.basalam.model.Invoice;
 import com.basalam.model.InvoiceItem;
 import com.basalam.model.PaymentCallResult;
 import com.basalam.model.Product;
+import com.basalam.model.ProductVariant;
 import com.basalam.model.ShippingInfo;
 import com.basalam.model.UserProfile;
 import com.basalam.model.WalletBalance;
@@ -105,7 +106,7 @@ public class HttpBasalamApi implements BasalamApi {
     public Product getProductDetails(long productId) {
         String raw = send("GET", "/v1/products/" + productId, null, null, true);
         JsonNode node = parse(raw);
-        Product parsed = parseProduct(node, true);
+        Product parsed = parseProduct(node, ProductSource.DETAIL);
         if (parsed == null) {
             throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product detail response");
         }
@@ -422,7 +423,7 @@ public class HttpBasalamApi implements BasalamApi {
             }
             for (JsonNode child : node) {
                 if (looksLikeProduct(child)) {
-                    Product p = parseProduct(child, false);
+                    Product p = parseProduct(child, ProductSource.SEARCH);
                     if (p != null) {
                         scan.products.add(p);
                     } else {
@@ -436,7 +437,7 @@ public class HttpBasalamApi implements BasalamApi {
         }
         if (node.isObject()) {
             if (depth > 0 && looksLikeProduct(node)) {
-                Product p = parseProduct(node, false);
+                Product p = parseProduct(node, ProductSource.SEARCH);
                 if (p != null) {
                     scan.products.add(p);
                 } else {
@@ -476,7 +477,7 @@ public class HttpBasalamApi implements BasalamApi {
             if (!looksLikeProduct(item)) {
                 continue;
             }
-            Product p = parseProduct(item, false);
+            Product p = parseProduct(item, ProductSource.LIST);
             if (p != null) {
                 out.add(p);
             }
@@ -492,7 +493,11 @@ public class HttpBasalamApi implements BasalamApi {
         return node.hasNonNull("id") && node.hasNonNull("title");
     }
 
-    private static Product parseProduct(JsonNode node, boolean detail) {
+    private enum ProductSource {
+        SEARCH, LIST, DETAIL
+    }
+
+    private static Product parseProduct(JsonNode node, ProductSource source) {
         if (node == null || !node.isObject()) {
             return null;
         }
@@ -504,49 +509,137 @@ public class HttpBasalamApi implements BasalamApi {
         JsonNode vendor = node.path("vendor");
         JsonNode category = node.path("category");
         JsonNode shippingData = node.path("shipping_data");
+        JsonNode variantsNode = node.path("variants");
+        List<ProductVariant> variants = parseVariants(variantsNode);
         Integer variantStock = null;
-        JsonNode variants = node.path("variants");
-        if (variants.isArray() && !variants.isEmpty()) {
-            int sum = 0;
-            for (JsonNode v : variants) {
-                if (v.isObject()) sum += intField(v, "stock", 0);
+        if (variantsNode.isArray() && !variantsNode.isEmpty()) {
+            long sum = 0;
+            boolean complete = true;
+            for (JsonNode v : variantsNode) {
+                Integer stock = v.isObject() ? intFieldOrNull(v, "stock") : null;
+                if (stock == null) {
+                    complete = false;
+                    break;
+                }
+                sum += stock;
             }
-            variantStock = sum;
+            if (complete) {
+                variantStock = (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, sum));
+            }
         }
         Boolean saleable = boolField(node, "is_saleable");
+        // Detail-only availability fields are not present in list/entity schemas.
+        boolean listSource = source == ProductSource.LIST;
+        boolean detailSource = source == ProductSource.DETAIL;
         return Product.builder()
                 .id(id)
                 .title(title)
                 .price(longFieldOrNull(node, "price"))
+                .primaryPrice(longFieldOrNull(node, "primary_price"))
+                .discount(discountField(node))
                 .rating(doubleField(node, "rating"))
                 .reviewCount(intFieldOrNull(node, "review_count"))
                 .inventory(intFieldOrNull(node, "inventory"))
                 .variantStock(variantStock)
                 .canAddToCart(boolField(node, "can_add_to_cart"))
                 .saleable(saleable)
+                .showable(listSource ? null : boolField(node, "is_showable"))
+                .available(listSource ? null : boolField(node, "is_available"))
+                .published(detailSource ? null : boolField(node, "published"))
+                .hasVariation(detailSource ? null : boolField(node, "has_variation"))
+                .hasSelectableVariation(listSource ? null : boolField(node, "has_selectable_variation"))
                 .imageUrl(photoUrl(node))
                 .productUrl(textOrNull(node, "url"))
-                .vendorName(text(vendor, "title"))
+                .vendorName(textOrNull(vendor, "title"))
                 .vendorId(longFieldOrNull(vendor, "id"))
-                .categoryTitle(text(category, "title"))
+                .categoryTitle(textOrNull(category, "title"))
                 .preparationDays(intFieldOrNull(node, "preparation_day"))
                 .freeShipping(boolField(node, "is_free_shipping"))
                 .shippingIllegalIran(shippingData.isObject() ? boolField(shippingData, "illegal_for_iran") : null)
                 .shippingIllegalSameCity(shippingData.isObject() ? boolField(shippingData, "illegal_for_same_city") : null)
                 .summary(trim(textOrNull(node, "summary"), 500))
-                .detailLoaded(detail)
+                .description(trim(textOrNull(node, "description"), 2000))
+                .variants(variants)
+                .detailLoaded(detailSource)
                 .build();
+    }
+
+    private static List<ProductVariant> parseVariants(JsonNode variantsNode) {
+        if (variantsNode == null || !variantsNode.isArray()) {
+            return null;
+        }
+        List<ProductVariant> out = new ArrayList<>();
+        for (JsonNode v : variantsNode) {
+            if (!v.isObject()) {
+                continue;
+            }
+            out.add(new ProductVariant(
+                    longFieldOrNull(v, "id"),
+                    intFieldOrNull(v, "stock"),
+                    longFieldOrNull(v, "price"),
+                    longFieldOrNull(v, "primary_price"),
+                    textOrNull(v, "sku"),
+                    discountField(v),
+                    parseVariantProperties(v.path("properties"))
+            ));
+        }
+        return out;
+    }
+
+    private static List<ProductVariant.PropertyValue> parseVariantProperties(JsonNode propertiesNode) {
+        if (propertiesNode == null || !propertiesNode.isArray()) {
+            return null;
+        }
+        List<ProductVariant.PropertyValue> out = new ArrayList<>();
+        for (JsonNode pairNode : propertiesNode) {
+            if (!pairNode.isObject()) {
+                continue;
+            }
+            JsonNode propertyNode = pairNode.path("property");
+            JsonNode valueNode = pairNode.path("value");
+            ProductVariant.Property property = null;
+            if (propertyNode.isObject()) {
+                property = new ProductVariant.Property(
+                        longFieldOrNull(propertyNode, "id"),
+                        textOrNull(propertyNode, "title")
+                );
+            }
+            ProductVariant.Value value = null;
+            if (valueNode.isObject()) {
+                value = new ProductVariant.Value(
+                        longFieldOrNull(valueNode, "id"),
+                        textOrNull(valueNode, "title"),
+                        textOrNull(valueNode, "value")
+                );
+            }
+            out.add(new ProductVariant.PropertyValue(property, value));
+        }
+        return out;
+    }
+
+    private static JsonNode discountField(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        JsonNode discount = node.get("discount");
+        // The documented Discount schema is an untyped object or null.
+        return discount != null && discount.isObject() ? discount.deepCopy() : null;
     }
 
     private static Product copyWithId(Product p, long id) {
         return Product.builder()
-                .id(id).title(p.title()).price(p.price()).rating(p.rating())
-                .reviewCount(p.reviewCount()).inventory(p.inventory()).variantStock(p.variantStock())
-                .canAddToCart(p.canAddToCart()).saleable(p.saleable()).imageUrl(p.imageUrl())
-                .productUrl(p.productUrl()).vendorName(p.vendorName()).vendorId(p.vendorId())
-                .categoryTitle(p.categoryTitle()).preparationDays(p.preparationDays())
-                .freeShipping(p.freeShipping()).shippingIllegalIran(p.shippingIllegalIran())
+                .id(id).title(p.title()).price(p.price()).primaryPrice(p.primaryPrice())
+                .discount(p.discount()).rating(p.rating()).reviewCount(p.reviewCount())
+                .inventory(p.inventory()).variantStock(p.variantStock())
+                .canAddToCart(p.canAddToCart()).saleable(p.saleable())
+                .showable(p.showable()).available(p.available()).published(p.published())
+                .hasVariation(p.hasVariation()).hasSelectableVariation(p.hasSelectableVariation())
+                .imageUrl(p.imageUrl()).productUrl(p.productUrl()).vendorName(p.vendorName())
+                .vendorId(p.vendorId()).categoryTitle(p.categoryTitle())
+                .preparationDays(p.preparationDays()).freeShipping(p.freeShipping())
+                .shippingIllegalIran(p.shippingIllegalIran())
                 .shippingIllegalSameCity(p.shippingIllegalSameCity()).summary(p.summary())
+                .description(p.description()).variants(p.variants())
                 .detailLoaded(p.detailLoaded()).build();
     }
 

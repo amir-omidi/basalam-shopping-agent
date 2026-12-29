@@ -1,18 +1,33 @@
 package com.basalam.model;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.util.List;
+
 /**
  * Trimmed product record used by the agent. Product text is seller-provided data.
+ *
+ * <p>Nullable fields distinguish a missing/unknown API value from an explicit false or zero.
+ * Monetary values are preserved as raw API numbers; their currency unit is not assumed here.
+ * The documented discount schema is an untyped object, so it is kept as an opaque JSON tree.</p>
  */
 public record Product(
         long id,
         String title,
         Long price,
+        Long primaryPrice,
+        JsonNode discount,
         Double rating,
         Integer reviewCount,
         Integer inventory,
         Integer variantStock,
         Boolean canAddToCart,
         Boolean saleable,
+        Boolean showable,
+        Boolean available,
+        Boolean published,
+        Boolean hasVariation,
+        Boolean hasSelectableVariation,
         String imageUrl,
         String productUrl,
         String vendorName,
@@ -23,8 +38,41 @@ public record Product(
         Boolean shippingIllegalIran,
         Boolean shippingIllegalSameCity,
         String summary,
+        String description,
+        List<ProductVariant> variants,
         boolean detailLoaded
 ) {
+    /**
+     * Backward-compatible constructor for callers that used the original compact record shape.
+     */
+    public Product(
+            long id,
+            String title,
+            Long price,
+            Double rating,
+            Integer reviewCount,
+            Integer inventory,
+            Integer variantStock,
+            Boolean canAddToCart,
+            Boolean saleable,
+            String imageUrl,
+            String productUrl,
+            String vendorName,
+            Long vendorId,
+            String categoryTitle,
+            Integer preparationDays,
+            Boolean freeShipping,
+            Boolean shippingIllegalIran,
+            Boolean shippingIllegalSameCity,
+            String summary,
+            boolean detailLoaded
+    ) {
+        this(id, title, price, null, null, rating, reviewCount, inventory, variantStock,
+                canAddToCart, saleable, null, null, null, null, null, imageUrl, productUrl,
+                vendorName, vendorId, categoryTitle, preparationDays, freeShipping,
+                shippingIllegalIran, shippingIllegalSameCity, summary, null, null, detailLoaded);
+    }
+
     public boolean isOutOfStock() {
         if (inventory != null && inventory <= 0) {
             return true;
@@ -48,28 +96,40 @@ public record Product(
 
     /**
      * Merges detail fields into a compact list/search record without losing its URL/photo.
+     * Non-null detail fields enrich the existing values; null detail fields never erase known values.
+     * When detail variants are present (even empty), both variants and variantStock are replaced
+     * so an aggregate from the list record cannot outlive a detail variant list.
      */
     public Product mergeDetail(Product d) {
         return new Product(
                 id,
                 d.title != null && !d.title.isBlank() ? d.title : title,
                 d.price != null ? d.price : price,
+                d.primaryPrice != null ? d.primaryPrice : primaryPrice,
+                d.discount != null ? d.discount : discount,
                 d.rating != null ? d.rating : rating,
                 d.reviewCount != null ? d.reviewCount : reviewCount,
                 d.inventory != null ? d.inventory : inventory,
-                d.variantStock != null ? d.variantStock : variantStock,
+                d.variants != null ? d.variantStock : variantStock,
                 d.canAddToCart != null ? d.canAddToCart : canAddToCart,
                 d.saleable != null ? d.saleable : saleable,
+                d.showable != null ? d.showable : showable,
+                d.available != null ? d.available : available,
+                d.published != null ? d.published : published,
+                d.hasVariation != null ? d.hasVariation : hasVariation,
+                d.hasSelectableVariation != null ? d.hasSelectableVariation : hasSelectableVariation,
                 d.imageUrl != null ? d.imageUrl : imageUrl,
                 d.productUrl != null ? d.productUrl : productUrl,
-                d.vendorName != null ? d.vendorName : vendorName,
+                d.vendorName != null && !d.vendorName.isBlank() ? d.vendorName : vendorName,
                 d.vendorId != null ? d.vendorId : vendorId,
-                d.categoryTitle != null ? d.categoryTitle : categoryTitle,
+                d.categoryTitle != null && !d.categoryTitle.isBlank() ? d.categoryTitle : categoryTitle,
                 d.preparationDays != null ? d.preparationDays : preparationDays,
                 d.freeShipping != null ? d.freeShipping : freeShipping,
                 d.shippingIllegalIran != null ? d.shippingIllegalIran : shippingIllegalIran,
                 d.shippingIllegalSameCity != null ? d.shippingIllegalSameCity : shippingIllegalSameCity,
                 d.summary != null ? d.summary : summary,
+                d.description != null ? d.description : description,
+                d.variants != null ? d.variants : variants,
                 true
         );
     }
@@ -82,12 +142,19 @@ public record Product(
         private long id;
         private String title = "";
         private Long price;
+        private Long primaryPrice;
+        private JsonNode discount;
         private Double rating;
         private Integer reviewCount;
         private Integer inventory;
         private Integer variantStock;
         private Boolean canAddToCart;
         private Boolean saleable;
+        private Boolean showable;
+        private Boolean available;
+        private Boolean published;
+        private Boolean hasVariation;
+        private Boolean hasSelectableVariation;
         private String imageUrl;
         private String productUrl;
         private String vendorName;
@@ -98,17 +165,26 @@ public record Product(
         private Boolean shippingIllegalIran;
         private Boolean shippingIllegalSameCity;
         private String summary;
+        private String description;
+        private List<ProductVariant> variants;
         private boolean detailLoaded;
 
         public Builder id(long v) { this.id = v; return this; }
         public Builder title(String v) { this.title = v == null ? "" : v; return this; }
         public Builder price(Long v) { this.price = v; return this; }
+        public Builder primaryPrice(Long v) { this.primaryPrice = v; return this; }
+        public Builder discount(JsonNode v) { this.discount = v; return this; }
         public Builder rating(Double v) { this.rating = v; return this; }
         public Builder reviewCount(Integer v) { this.reviewCount = v; return this; }
         public Builder inventory(Integer v) { this.inventory = v; return this; }
         public Builder variantStock(Integer v) { this.variantStock = v; return this; }
         public Builder canAddToCart(Boolean v) { this.canAddToCart = v; return this; }
         public Builder saleable(Boolean v) { this.saleable = v; return this; }
+        public Builder showable(Boolean v) { this.showable = v; return this; }
+        public Builder available(Boolean v) { this.available = v; return this; }
+        public Builder published(Boolean v) { this.published = v; return this; }
+        public Builder hasVariation(Boolean v) { this.hasVariation = v; return this; }
+        public Builder hasSelectableVariation(Boolean v) { this.hasSelectableVariation = v; return this; }
         public Builder imageUrl(String v) { this.imageUrl = v; return this; }
         public Builder productUrl(String v) { this.productUrl = v; return this; }
         public Builder vendorName(String v) { this.vendorName = v; return this; }
@@ -119,13 +195,17 @@ public record Product(
         public Builder shippingIllegalIran(Boolean v) { this.shippingIllegalIran = v; return this; }
         public Builder shippingIllegalSameCity(Boolean v) { this.shippingIllegalSameCity = v; return this; }
         public Builder summary(String v) { this.summary = v; return this; }
+        public Builder description(String v) { this.description = v; return this; }
+        public Builder variants(List<ProductVariant> v) { this.variants = v; return this; }
         public Builder detailLoaded(boolean v) { this.detailLoaded = v; return this; }
 
         public Product build() {
-            return new Product(id, title, price, rating, reviewCount, inventory, variantStock,
-                    canAddToCart, saleable, imageUrl, productUrl, vendorName, vendorId,
-                    categoryTitle, preparationDays, freeShipping, shippingIllegalIran,
-                    shippingIllegalSameCity, summary, detailLoaded);
+            return new Product(id, title, price, primaryPrice, discount, rating, reviewCount,
+                    inventory, variantStock, canAddToCart, saleable, showable, available,
+                    published, hasVariation, hasSelectableVariation, imageUrl, productUrl,
+                    vendorName, vendorId, categoryTitle, preparationDays, freeShipping,
+                    shippingIllegalIran, shippingIllegalSameCity, summary, description,
+                    variants, detailLoaded);
         }
     }
 }

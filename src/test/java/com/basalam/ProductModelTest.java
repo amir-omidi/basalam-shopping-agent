@@ -1,0 +1,370 @@
+package com.basalam;
+
+import com.basalam.model.Product;
+import com.basalam.model.ProductVariant;
+import com.basalam.util.Json;
+import com.fasterxml.jackson.databind.JsonNode;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ProductModelTest {
+    @Test
+    void mergeDetailEnrichesExistingProductWithNonNullDetailValues() {
+        List<ProductVariant> searchVariants = List.of(new ProductVariant(
+                10L, 5, 100_000L, null, "LIST-SKU", null, List.of()));
+        List<ProductVariant> detailVariants = List.of(new ProductVariant(
+                11L, 4, 90_000L, null, "DETAIL-SKU", null, List.of()));
+
+        Product existing = Product.builder()
+                .id(1L)
+                .title("List title")
+                .price(100_000L)
+                .primaryPrice(120_000L)
+                .discount(Json.parse("{\"amount\":1000}"))
+                .rating(4.0)
+                .reviewCount(2)
+                .inventory(5)
+                .variantStock(5)
+                .canAddToCart(true)
+                .saleable(true)
+                .showable(true)
+                .available(true)
+                .published(true)
+                .hasVariation(true)
+                .hasSelectableVariation(false)
+                .imageUrl("https://example.test/list.jpg")
+                .productUrl("https://basalam.com/p/1")
+                .vendorName("List Vendor")
+                .vendorId(10L)
+                .categoryTitle("List Category")
+                .preparationDays(2)
+                .freeShipping(false)
+                .shippingIllegalIran(false)
+                .shippingIllegalSameCity(false)
+                .summary("list summary")
+                .description("list description")
+                .variants(searchVariants)
+                .detailLoaded(false)
+                .build();
+
+        Product detail = Product.builder()
+                .id(1L)
+                .title("Detail title")
+                .price(90_000L)
+                .primaryPrice(110_000L)
+                .discount(Json.parse("{\"amount\":2000}"))
+                .rating(4.8)
+                .reviewCount(3)
+                .inventory(4)
+                .variantStock(4)
+                .canAddToCart(false)
+                .saleable(false)
+                .showable(false)
+                .available(false)
+                .hasSelectableVariation(true)
+                .summary("detail summary")
+                .description("detail description")
+                .variants(detailVariants)
+                .detailLoaded(true)
+                .build();
+
+        Product merged = existing.mergeDetail(detail);
+
+        assertEquals(1L, merged.id());
+        assertEquals("Detail title", merged.title());
+        assertEquals(90_000L, merged.price());
+        assertEquals(110_000L, merged.primaryPrice());
+        assertNotNull(merged.discount());
+        assertEquals(2000L, merged.discount().get("amount").asLong());
+        assertEquals(4.8, merged.rating());
+        assertEquals(3, merged.reviewCount());
+        assertEquals(4, merged.inventory());
+        assertEquals(4, merged.variantStock());
+        assertEquals(Boolean.FALSE, merged.canAddToCart());
+        assertEquals(Boolean.FALSE, merged.saleable());
+        assertEquals(Boolean.FALSE, merged.showable());
+        assertEquals(Boolean.FALSE, merged.available());
+        assertEquals(Boolean.TRUE, merged.published());
+        assertEquals(Boolean.TRUE, merged.hasVariation());
+        assertEquals(Boolean.TRUE, merged.hasSelectableVariation());
+        assertEquals("https://example.test/list.jpg", merged.imageUrl());
+        assertEquals("https://basalam.com/p/1", merged.productUrl());
+        assertEquals("List Vendor", merged.vendorName());
+        assertEquals(10L, merged.vendorId());
+        assertEquals("List Category", merged.categoryTitle());
+        assertEquals(2, merged.preparationDays());
+        assertEquals(Boolean.FALSE, merged.freeShipping());
+        assertEquals(Boolean.FALSE, merged.shippingIllegalIran());
+        assertEquals(Boolean.FALSE, merged.shippingIllegalSameCity());
+        assertEquals("detail summary", merged.summary());
+        assertEquals("detail description", merged.description());
+        assertEquals(detailVariants, merged.variants());
+        assertTrue(merged.detailLoaded());
+    }
+
+    @Test
+    void mergeDetailNullFieldsNeverEraseExistingValues() {
+        List<ProductVariant> variants = List.of(new ProductVariant(
+                10L, 5, 100_000L, 110_000L, "LIST-SKU",
+                Json.parse("{\"amount\":1000}"), List.of()));
+        JsonNode discount = Json.parse("{\"amount\":1000}");
+
+        Product existing = Product.builder()
+                .id(1L)
+                .title("Existing title")
+                .price(100_000L)
+                .primaryPrice(120_000L)
+                .discount(discount)
+                .rating(4.0)
+                .reviewCount(2)
+                .inventory(5)
+                .variantStock(5)
+                .canAddToCart(true)
+                .saleable(true)
+                .showable(true)
+                .available(true)
+                .published(true)
+                .hasVariation(true)
+                .hasSelectableVariation(true)
+                .imageUrl("https://example.test/list.jpg")
+                .productUrl("https://basalam.com/p/1")
+                .vendorName("List Vendor")
+                .vendorId(10L)
+                .categoryTitle("List Category")
+                .preparationDays(2)
+                .freeShipping(true)
+                .shippingIllegalIran(true)
+                .shippingIllegalSameCity(true)
+                .summary("existing summary")
+                .description("existing description")
+                .variants(variants)
+                .detailLoaded(false)
+                .build();
+
+        Product detailWithNulls = Product.builder()
+                .id(1L)
+                .title("")
+                .detailLoaded(true)
+                .build();
+
+        Product merged = existing.mergeDetail(detailWithNulls);
+
+        assertEquals(existing.id(), merged.id());
+        assertEquals("Existing title", merged.title());
+        assertEquals(100_000L, merged.price());
+        assertEquals(120_000L, merged.primaryPrice());
+        assertEquals(discount, merged.discount());
+        assertEquals(4.0, merged.rating());
+        assertEquals(2, merged.reviewCount());
+        assertEquals(5, merged.inventory());
+        assertEquals(5, merged.variantStock());
+        assertEquals(Boolean.TRUE, merged.canAddToCart());
+        assertEquals(Boolean.TRUE, merged.saleable());
+        assertEquals(Boolean.TRUE, merged.showable());
+        assertEquals(Boolean.TRUE, merged.available());
+        assertEquals(Boolean.TRUE, merged.published());
+        assertEquals(Boolean.TRUE, merged.hasVariation());
+        assertEquals(Boolean.TRUE, merged.hasSelectableVariation());
+        assertEquals("https://example.test/list.jpg", merged.imageUrl());
+        assertEquals("https://basalam.com/p/1", merged.productUrl());
+        assertEquals("List Vendor", merged.vendorName());
+        assertEquals(10L, merged.vendorId());
+        assertEquals("List Category", merged.categoryTitle());
+        assertEquals(2, merged.preparationDays());
+        assertEquals(Boolean.TRUE, merged.freeShipping());
+        assertEquals(Boolean.TRUE, merged.shippingIllegalIran());
+        assertEquals(Boolean.TRUE, merged.shippingIllegalSameCity());
+        assertEquals("existing summary", merged.summary());
+        assertEquals("existing description", merged.description());
+        assertEquals(variants, merged.variants());
+        assertTrue(merged.detailLoaded());
+    }
+
+    @Test
+    void mergeDetailReplacesVariantsAndStockWhenDetailVariantsArePresent() {
+        List<ProductVariant> listVariants = List.of(new ProductVariant(
+                10L, 5, 100_000L, null, "LIST-SKU", null, List.of()));
+
+        Product existing = Product.builder()
+                .id(1L)
+                .title("List title")
+                .price(100_000L)
+                .inventory(5)
+                .variantStock(5)
+                .variants(listVariants)
+                .detailLoaded(false)
+                .build();
+
+        Product emptyDetail = Product.builder()
+                .id(1L)
+                .title("Detail title")
+                .variants(List.of())
+                .detailLoaded(true)
+                .build();
+        Product mergedEmpty = existing.mergeDetail(emptyDetail);
+        assertTrue(mergedEmpty.variants().isEmpty());
+        assertNull(mergedEmpty.variantStock(),
+                "explicit empty detail variants must clear stale list variantStock");
+
+        List<ProductVariant> partialDetailVariants = List.of(
+                new ProductVariant(11L, 3, 90_000L, null, "DETAIL-SKU", null, List.of()),
+                new ProductVariant(12L, null, 80_000L, null, "PARTIAL-SKU", null, List.of()));
+        Product partialDetail = Product.builder()
+                .id(1L)
+                .title("Detail title")
+                .variants(partialDetailVariants)
+                .variantStock(null)
+                .detailLoaded(true)
+                .build();
+        Product mergedPartial = existing.mergeDetail(partialDetail);
+        assertEquals(partialDetailVariants, mergedPartial.variants());
+        assertNull(mergedPartial.variantStock(),
+                "detail variants with incomplete stock must clear stale list variantStock");
+    }
+
+    @Test
+    void mergeDetailPreservesVariantsAndStockWhenDetailVariantsAreNull() {
+        List<ProductVariant> listVariants = List.of(new ProductVariant(
+                10L, 5, 100_000L, null, "LIST-SKU", null, List.of()));
+        Product existing = Product.builder()
+                .id(1L)
+                .title("List title")
+                .price(100_000L)
+                .inventory(5)
+                .variantStock(5)
+                .variants(listVariants)
+                .detailLoaded(false)
+                .build();
+        Product detailWithNullVariants = Product.builder()
+                .id(1L)
+                .title("Detail title")
+                .variants(null)
+                .variantStock(null)
+                .detailLoaded(true)
+                .build();
+
+        Product merged = existing.mergeDetail(detailWithNullVariants);
+        assertEquals(listVariants, merged.variants());
+        assertEquals(5, merged.variantStock());
+    }
+
+    @Test
+    void mergeDetailBlankVendorAndCategoryDoNotEraseExistingValues() {
+        Product existing = Product.builder()
+                .id(1L)
+                .title("List title")
+                .vendorName("List Vendor")
+                .categoryTitle("List Category")
+                .build();
+        Product detailWithBlankText = Product.builder()
+                .id(1L)
+                .title("Detail title")
+                .vendorName("   ")
+                .categoryTitle("")
+                .detailLoaded(true)
+                .build();
+
+        Product merged = existing.mergeDetail(detailWithBlankText);
+        assertEquals("List Vendor", merged.vendorName());
+        assertEquals("List Category", merged.categoryTitle());
+    }
+
+    @Test
+    void existingHelperMethodsKeepTheirMeaning() {
+        assertFalse(Product.builder().id(1).inventory(1).variantStock(1).build().isOutOfStock());
+        assertFalse(Product.builder().id(1).build().isOutOfStock(), "missing stock is unknown, not out of stock");
+        assertTrue(Product.builder().id(1).inventory(0).build().isOutOfStock());
+        assertTrue(Product.builder().id(1).variantStock(0).build().isOutOfStock());
+        assertTrue(Product.builder().id(1).inventory(null).variantStock(0).build().isOutOfStock());
+
+        assertTrue(Product.builder().id(1).saleable(false).build().isUnsaleable());
+        assertTrue(Product.builder().id(1).canAddToCart(false).build().isUnsaleable());
+        assertFalse(Product.builder().id(1).saleable(true).canAddToCart(true).build().isUnsaleable());
+        assertFalse(Product.builder().id(1).build().isUnsaleable());
+        // New documented availability flags do not silently change isUnsaleable().
+        assertFalse(Product.builder().id(1)
+                .showable(false).available(false).published(false)
+                .build().isUnsaleable());
+
+        assertFalse(Product.builder().id(1).price(null).build().hasPrice());
+        assertFalse(Product.builder().id(1).price(0L).build().hasPrice());
+        assertFalse(Product.builder().id(1).price(-1L).build().hasPrice());
+        assertTrue(Product.builder().id(1).price(1L).build().hasPrice());
+    }
+
+    @Test
+    void backwardCompatibleConstructorAndBuilderDefaultsArePreserved() {
+        Product fromOldConstructor = new Product(
+                1L, "Old title", 1000L, 4.2, 3, 2, 1, true, true,
+                "https://example.test/p.jpg", "https://basalam.com/p/1",
+                "Vendor", 7L, "Category", 2, false, true, false, "Summary", false);
+
+        assertEquals(1L, fromOldConstructor.id());
+        assertEquals("Old title", fromOldConstructor.title());
+        assertEquals(1000L, fromOldConstructor.price());
+        assertEquals(4.2, fromOldConstructor.rating());
+        assertEquals(3, fromOldConstructor.reviewCount());
+        assertEquals(2, fromOldConstructor.inventory());
+        assertEquals(1, fromOldConstructor.variantStock());
+        assertEquals(Boolean.TRUE, fromOldConstructor.canAddToCart());
+        assertEquals(Boolean.TRUE, fromOldConstructor.saleable());
+        assertEquals("https://example.test/p.jpg", fromOldConstructor.imageUrl());
+        assertEquals("https://basalam.com/p/1", fromOldConstructor.productUrl());
+        assertEquals("Vendor", fromOldConstructor.vendorName());
+        assertEquals(7L, fromOldConstructor.vendorId());
+        assertEquals("Category", fromOldConstructor.categoryTitle());
+        assertEquals(2, fromOldConstructor.preparationDays());
+        assertEquals(Boolean.FALSE, fromOldConstructor.freeShipping());
+        assertEquals(Boolean.TRUE, fromOldConstructor.shippingIllegalIran());
+        assertEquals(Boolean.FALSE, fromOldConstructor.shippingIllegalSameCity());
+        assertEquals("Summary", fromOldConstructor.summary());
+        assertFalse(fromOldConstructor.detailLoaded());
+        assertNull(fromOldConstructor.primaryPrice());
+        assertNull(fromOldConstructor.discount());
+        assertNull(fromOldConstructor.showable());
+        assertNull(fromOldConstructor.available());
+        assertNull(fromOldConstructor.published());
+        assertNull(fromOldConstructor.hasVariation());
+        assertNull(fromOldConstructor.hasSelectableVariation());
+        assertNull(fromOldConstructor.description());
+        assertNull(fromOldConstructor.variants());
+
+        Product minimal = Product.builder().id(2L).build();
+        assertEquals(2L, minimal.id());
+        assertEquals("", minimal.title());
+        assertNull(minimal.price());
+        assertNull(minimal.primaryPrice());
+        assertNull(minimal.discount());
+        assertNull(minimal.rating());
+        assertNull(minimal.reviewCount());
+        assertNull(minimal.inventory());
+        assertNull(minimal.variantStock());
+        assertNull(minimal.canAddToCart());
+        assertNull(minimal.saleable());
+        assertNull(minimal.showable());
+        assertNull(minimal.available());
+        assertNull(minimal.published());
+        assertNull(minimal.hasVariation());
+        assertNull(minimal.hasSelectableVariation());
+        assertNull(minimal.imageUrl());
+        assertNull(minimal.productUrl());
+        assertNull(minimal.vendorName());
+        assertNull(minimal.vendorId());
+        assertNull(minimal.categoryTitle());
+        assertNull(minimal.preparationDays());
+        assertNull(minimal.freeShipping());
+        assertNull(minimal.shippingIllegalIran());
+        assertNull(minimal.shippingIllegalSameCity());
+        assertNull(minimal.summary());
+        assertNull(minimal.description());
+        assertNull(minimal.variants());
+        assertFalse(minimal.detailLoaded());
+    }
+}

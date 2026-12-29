@@ -1,0 +1,72 @@
+{
+  "id": 303,
+  "title": "Synthetic Detail Product",
+  "price": 180000,
+  "primary_price": 200000,
+  "discount": {
+    "amount": 20000,
+    "percent": 10,
+    "label": "synthetic-detail"
+  },
+  "photo": {
+    "id": 3,
+    "original": "https://example.test/synthetic/303-original.jpg",
+    "xs": "https://example.test/synthetic/303-xs.jpg",
+    "sm": "https://example.test/synthetic/303-sm.jpg",
+    "md": "https://example.test/synthetic/303-md.jpg",
+    "lg": "https://example.test/synthetic/303-lg.jpg"
+  },
+  "photos": [],
+  "status": {"id": 1, "title": "synthetic-status"},
+  "vendor": {"id": 30, "identifier": "synthetic-vendor-30", "title": "Synthetic Detail Vendor"},
+  "summary": "Synthetic detail summary",
+  "description": "Synthetic detail description",
+  "category": {"id": 7, "title": "Synthetic Detail Category"},
+  "inventory": 9,
+  "net_weight": 250,
+  "net_weight_decimal": 0.25,
+  "created_at": "2026-01-01T00:00:00Z",
+  "updated_at": "2026-01-01T00:00:00Z",
+  "is_saleable": true,
+  "is_showable": false,
+  "is_available": true,
+  "can_add_to_cart": true,
+  "has_selectable_variation": true,
+  "is_free_shipping": false,
+  "shipping_data": {
+    "illegal_for_iran": false,
+    "illegal_for_same_city": true
+  },
+  "rating": 4.7,
+  "review_count": 21,
+  "preparation_day": 3,
+  "variants": [
+    {
+      "id": 501,
+      "stock": 4,
+      "price": 175000,
+      "primary_price": 195000,
+      "sku": "SYN-303-A",
+      "discount": {"amount": 20000, "label": "synthetic-variant"},
+      "properties": [
+        {
+          "property": {"id": 1, "title": "Color"},
+          "value": {"id": 11, "title": "Red", "value": "red"}
+        },
+        {
+          "property": {"id": 2, "title": "Size"},
+          "value": {"id": 22, "title": "Large", "value": null}
+        }
+      ]
+    },
+    {
+      "id": 502,
+      "stock": 0,
+      "price": null,
+      "primary_price": null,
+      "sku": null,
+      "discount": null,
+      "properties": []
+    }
+  ]
+}

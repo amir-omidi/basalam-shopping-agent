@@ -1,0 +1,46 @@
+{
+  "data": [
+    {
+      "id": 401,
+      "title": "Synthetic Private Vendor Product",
+      "price": 99000,
+      "primary_price": 99000,
+      "discount": null,
+      "photo": null,
+      "photos": null,
+      "status": {"id": 1, "title": "synthetic-status"},
+      "vendor": {
+        "id": 40,
+        "identifier": "synthetic-private-vendor",
+        "title": "Synthetic Private Vendor",
+        "mobile": "09121112233",
+        "address": "Synthetic private address",
+        "sheba_number": "IR123456789012345678901234",
+        "sheba_owner": "Synthetic Sheba Owner",
+        "credit_card_number": "6037-0000-0000-0000",
+        "postal_code": "1234567890",
+        "email": "private-vendor@example.test",
+        "secondary_tel": "02100000000",
+        "legal_data": {"secret": "synthetic-legal-secret"}
+      },
+      "summary": "Synthetic private vendor summary",
+      "description": "Synthetic private vendor description",
+      "category": {"id": 9, "title": "Synthetic Private Category"},
+      "inventory": 3,
+      "net_weight": 100,
+      "created_at": null,
+      "updated_at": null,
+      "preparation_day": 1,
+      "url": "https://basalam.com/p/401",
+      "published": true,
+      "review_count": 1,
+      "rating": 4.0,
+      "can_add_to_cart": true,
+      "has_variation": false,
+      "variants": []
+    }
+  ],
+  "next_cursor": null,
+  "per_page": 1,
+  "result_count": 1
+}
