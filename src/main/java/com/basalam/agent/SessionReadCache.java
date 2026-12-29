@@ -50,13 +50,20 @@ final class SessionReadCache<K, V> {
 
         AgentToolExecutor.Submission<V> submission = executor.submit(() -> {
             V value = snapshot.apply(loader.get());
+            boolean cancelled;
             synchronized (lock) {
+                cancelled = result.isCancelled();
                 if (inFlight.get(key) == result) {
-                    completed.put(key, value);
                     inFlight.remove(key);
+                    // Late work after a deadline/interrupt cancellation must not mutate abandoned session state.
+                    if (!cancelled) {
+                        completed.put(key, value);
+                    }
                 }
             }
-            result.complete(value);
+            if (!cancelled) {
+                result.complete(value);
+            }
             return value;
         });
 

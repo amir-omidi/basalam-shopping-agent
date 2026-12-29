@@ -45,6 +45,8 @@ public class AgentSession {
     public String originalRequest;
     public Long budgetToman;
     public boolean awaitingUser;
+    public String pendingQuestionId;
+    public String pendingQuestion;
     public int askUserCount;
     public int searchRounds;
     public Deadline deadline;
@@ -86,6 +88,8 @@ public class AgentSession {
         originalRequest = null;
         budgetToman = null;
         awaitingUser = false;
+        pendingQuestionId = null;
+        pendingQuestion = null;
         askUserCount = 0;
         searchRounds = 0;
         deadline = null;

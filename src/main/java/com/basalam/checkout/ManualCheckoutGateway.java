@@ -195,9 +195,13 @@ public class ManualCheckoutGateway implements CheckoutGateway {
                 case TIMEOUT -> "مهلت درخواست تمام شد";
                 case NETWORK -> "ارتباط شبکه برقرار نشد";
                 case PARSE -> "شکل پاسخ API قابل تشخیص نبود";
-                default -> be.getMessage();
+                case CONFIG -> "تنظیمات باسلام نامعتبر یا ناقص است";
+                case NOT_ALLOWED -> "این درخواست برای API باسلام مجاز نیست";
+                default -> be.statusCode() > 0
+                        ? "خطای HTTP باسلام (" + be.statusCode() + ")"
+                        : "خطای باسلام";
             };
         }
-        return e.getMessage() == null ? "خطای ناشناخته" : e.getMessage();
+        return "خطای ناشناخته";
     }
 }

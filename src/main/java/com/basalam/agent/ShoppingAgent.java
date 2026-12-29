@@ -1,7 +1,6 @@
 package com.basalam.agent;
 
 import com.basalam.basalam.BasalamApi;
-import com.basalam.basalam.BasalamException;
 import com.basalam.checkout.CheckoutException;
 import com.basalam.checkout.CheckoutGateway;
 import com.basalam.checkout.CheckoutStart;
@@ -19,17 +18,23 @@ import com.basalam.model.Product;
 import com.basalam.model.ShippingInfo;
 import com.basalam.model.WalletBalance;
 import com.basalam.util.BudgetParser;
+import com.basalam.util.ErrorSanitizer;
 import com.basalam.util.Json;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.LongSupplier;
 
 public class ShoppingAgent implements AutoCloseable {
@@ -90,7 +95,7 @@ public class ShoppingAgent implements AutoCloseable {
                 session.transitionTo(AgentState.SEARCH_LOOP);
                 runSearchLoop(session);
             } catch (RuntimeException e) {
-                fail(session, "خطای غیرمنتظره در پردازش درخواست: " + safeMessage(e));
+                fail(session, ErrorSanitizer.unexpectedRequestFailure());
             } finally {
                 session.busy = false;
                 session.touch();
@@ -100,13 +105,21 @@ public class ShoppingAgent implements AutoCloseable {
 
     public void handleUserReply(AgentSession session, String replyText) {
         synchronized (session) {
-            if (!session.awaitingUser) {
-                startNewRequest(session, replyText);
-                return;
+            if (!session.awaitingUser
+                    || session.state != AgentState.UNDERSTAND
+                    || session.pendingQuestionId == null
+                    || session.pendingQuestionId.isBlank()) {
+                throw new IllegalStateException("در حال حاضر پرسشی در انتظار پاسخ نیست.");
+            }
+            if (deadlineExpired(session)) {
+                throw new IllegalStateException("مهلت پاسخ به این پرسش تمام شده است.");
+            }
+            String reply = replyText == null ? "" : replyText.strip();
+            if (reply.isEmpty()) {
+                throw new IllegalArgumentException("پاسخ نامعتبر است.");
             }
             session.busy = true;
             try {
-                String reply = replyText == null ? "" : replyText.strip();
                 session.history.add(LlmMessage.user(reply));
                 OptionalLong budget = BudgetParser.parseToman(reply);
                 if (budget.isPresent()) {
@@ -114,13 +127,15 @@ public class ShoppingAgent implements AutoCloseable {
                     session.addProgress("بودجه به‌روزرسانی شد: " + session.budgetToman + " تومان");
                 }
                 session.awaitingUser = false;
+                session.pendingQuestionId = null;
+                session.pendingQuestion = null;
                 if (session.deadline != null) {
                     session.deadline.resume();
                 }
                 session.addProgress("پاسخ شما دریافت شد؛ ادامه جست‌وجو...");
                 runSearchLoop(session);
             } catch (RuntimeException e) {
-                fail(session, "خطای غیرمنتظره در ادامه جست‌وجو: " + safeMessage(e));
+                fail(session, ErrorSanitizer.unexpectedReplyFailure());
             } finally {
                 session.busy = false;
                 session.touch();
@@ -185,9 +200,9 @@ public class ShoppingAgent implements AutoCloseable {
                             String.join("، ", config.missingRealPaymentSettings()));
                 }
             } catch (CheckoutException e) {
-                handleCheckoutFailure(session, e.getMessage());
+                handleCheckoutFailure(session, sanitizeCheckoutMessage(e.getMessage()));
             } catch (RuntimeException e) {
-                handleCheckoutFailure(session, "خطا در بررسی فاکتور: " + safeMessage(e));
+                handleCheckoutFailure(session, ErrorSanitizer.unexpectedCheckoutFailure());
             }
         }
     }
@@ -330,6 +345,10 @@ public class ShoppingAgent implements AutoCloseable {
     // Search loop
     // ---------------------------------------------------------------------
 
+    private static final class DeadlineWaitException extends RuntimeException {}
+    private static final class RequestInterruptedException extends RuntimeException {}
+    private static final String DEADLINE_TOOL_ERROR = "search deadline reached; tool not executed";
+
     private void runSearchLoop(AgentSession session) {
         if (session.deadline == null) {
             session.deadline = new Deadline(config.softDeadlineMs, config.hardDeadlineMs, nanoTime);
@@ -344,57 +363,217 @@ public class ShoppingAgent implements AutoCloseable {
                     finishWithBestFound(session, "max LLM rounds reached");
                     break;
                 }
-                if (session.deadline.hardExpired() || session.deadline.softExpired()) {
+                if (deadlineExpired(session)) {
                     finishWithBestFound(session, "search deadline reached");
                     break;
                 }
                 LlmResponse response;
                 try {
-                    response = llm.chat(new LlmRequest(buildMessages(session), toolCatalog.tools()));
+                    long remainingHardMs = session.deadline.remainingHardMs();
+                    if (remainingHardMs <= 0) {
+                        finishWithBestFound(session, "search deadline reached");
+                        break;
+                    }
+                    response = callLlmWithDeadline(session,
+                            new LlmRequest(buildMessages(session), toolCatalog.tools()), remainingHardMs);
+                } catch (DeadlineWaitException e) {
+                    finishWithBestFound(session, "search deadline reached");
+                    break;
+                } catch (RequestInterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    fail(session, ErrorSanitizer.interruptedRequestFailure());
+                    return;
                 } catch (RuntimeException e) {
-                    fail(session, "ارتباط با مدل زبانی ممکن نشد: " + safeMessage(e));
+                    if (Thread.currentThread().isInterrupted() || isInterruptedLlm(e)) {
+                        Thread.currentThread().interrupt();
+                        fail(session, ErrorSanitizer.interruptedRequestFailure());
+                    } else if (deadlineExpired(session)) {
+                        finishWithBestFound(session, "search deadline reached");
+                    } else {
+                        fail(session, ErrorSanitizer.llmUserMessage(e));
+                    }
+                    return;
+                }
+                if (session.deadline.hardExpired()) {
+                    finishWithBestFound(session, "search deadline reached");
+                    return;
+                }
+                if (response == null || response.message() == null) {
+                    fail(session, ErrorSanitizer.malformedLlmFailure());
                     return;
                 }
                 session.searchRounds++;
                 session.usage = session.usage.plus(response.usage());
-                LlmMessage msg = response.message();
-                session.history.add(msg);
-                if (msg.content() != null && !msg.content().isBlank()) {
-                    session.assistantMessage = msg.content();
+                if (session.deadline.softExpired()) {
+                    finishWithBestFound(session, "search deadline reached");
+                    return;
                 }
-                if (!msg.toolCalls().isEmpty()) {
-                    executeToolCalls(session, msg.toolCalls());
-                    if (session.awaitingUser) {
+                LlmMessage msg = response.message();
+                String finish = response.finishReason();
+                String normalizedFinish = finish == null ? null : finish.strip().toLowerCase(Locale.ROOT);
+                if (normalizedFinish == null) {
+                    // Compatibility policy for providers (and existing fakes) without finish_reason:
+                    // tool calls are handled as tool_calls; otherwise as a final text response.
+                    normalizedFinish = msg.toolCalls().isEmpty() ? "stop" : "tool_calls";
+                }
+                switch (normalizedFinish) {
+                    case "tool_calls" -> {
+                        if (msg.toolCalls().isEmpty()) {
+                            fail(session, ErrorSanitizer.malformedLlmFailure());
+                            return;
+                        }
+                        session.history.add(msg);
+                        if (msg.content() != null && !msg.content().isBlank()) {
+                            session.assistantMessage = msg.content();
+                        }
+                        try {
+                            executeToolCalls(session, msg.toolCalls());
+                        } catch (RequestInterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            fail(session, ErrorSanitizer.interruptedRequestFailure());
+                            return;
+                        }
+                        if (session.awaitingUser) {
+                            return;
+                        }
+                        if (session.state == AgentState.PRESENT || session.state == AgentState.FAILED) {
+                            break;
+                        }
+                        if (deadlineExpired(session)) {
+                            finishWithBestFound(session, "search deadline reached");
+                            break;
+                        }
+                    }
+                    case "stop" -> {
+                        // stop is final: tool calls, if any, are never executed.
+                        String content = msg.content();
+                        if (content != null && !content.isBlank()) {
+                            session.history.add(LlmMessage.assistant(content));
+                            session.assistantMessage = content;
+                            if (deadlineExpired(session)) {
+                                finishWithBestFound(session, "search deadline reached");
+                                return;
+                            }
+                            if (!session.recommendations.isEmpty()) {
+                                ensureRecommendationFinalMessage(session);
+                                session.transitionTo(AgentState.PRESENT);
+                                session.addProgress("پیشنهادها آماده شد.");
+                            } else {
+                                session.transitionTo(AgentState.PRESENT);
+                                session.addProgress(session.candidates.isEmpty()
+                                        ? "محصول مناسبی پیدا نشد."
+                                        : "نتیجه نهایی آماده شد.");
+                            }
+                        } else if (!session.recommendations.isEmpty()) {
+                            if (deadlineExpired(session)) {
+                                finishWithBestFound(session, "search deadline reached");
+                                return;
+                            }
+                            ensureRecommendationFinalMessage(session);
+                            session.transitionTo(AgentState.PRESENT);
+                            session.addProgress("پیشنهادها آماده شد.");
+                        } else {
+                            finishWithBestFound(session, "assistant ended");
+                        }
                         return;
                     }
-                    if (session.state == AgentState.PRESENT || session.state == AgentState.FAILED) {
-                        break;
+                    case "length" -> {
+                        fail(session, ErrorSanitizer.truncatedLlmFailure());
+                        return;
                     }
-                    if (session.deadline.hardExpired() || session.deadline.softExpired()) {
-                        finishWithBestFound(session, "search deadline reached");
-                        break;
+                    case "content_filter" -> {
+                        fail(session, ErrorSanitizer.contentFilteredLlmFailure());
+                        return;
                     }
-                    continue;
+                    default -> {
+                        fail(session, ErrorSanitizer.unknownFinishReasonLlmFailure());
+                        return;
+                    }
                 }
-                // Assistant ended with text only.
-                if (!session.recommendations.isEmpty()) {
-                    session.transitionTo(AgentState.PRESENT);
-                    session.addProgress("پیشنهادها آماده شد.");
-                } else if (msg.content() != null && !msg.content().isBlank()) {
-                    session.transitionTo(AgentState.PRESENT);
-                    session.addProgress(session.candidates.isEmpty()
-                            ? "محصول مناسبی پیدا نشد."
-                            : "نتیجه نهایی آماده شد.");
-                } else {
-                    finishWithBestFound(session, "assistant ended");
-                }
-                break;
             }
         } finally {
             if (session.deadline != null) {
                 session.deadline.pause();
             }
         }
+    }
+
+    private LlmResponse callLlmWithDeadline(AgentSession session, LlmRequest request, long timeoutMs) {
+        if (hardDeadlineExpired(session) || timeoutMs <= 0) {
+            throw new DeadlineWaitException();
+        }
+        CompletableFuture<LlmResponse> future = new CompletableFuture<>();
+        Thread worker = new Thread(() -> {
+            try {
+                future.complete(llm.chat(request, timeoutMs));
+            } catch (Throwable error) {
+                future.completeExceptionally(error);
+            }
+        }, "shopping-agent-llm");
+        worker.setDaemon(true);
+        worker.start();
+        boolean completed = false;
+        try {
+            while (true) {
+                if (hardDeadlineExpired(session)) {
+                    throw new DeadlineWaitException();
+                }
+                long remaining = session.deadline.remainingHardMs();
+                if (remaining <= 0) {
+                    throw new DeadlineWaitException();
+                }
+                long waitMs = Math.min(remaining, 50L);
+                try {
+                    LlmResponse response = future.get(waitMs, TimeUnit.MILLISECONDS);
+                    completed = true;
+                    return response;
+                } catch (TimeoutException ignored) {
+                    // Re-check the injected monotonic deadline while waiting.
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new RequestInterruptedException();
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause() == null ? e : e.getCause();
+                    if (cause instanceof RuntimeException re) {
+                        throw re;
+                    }
+                    if (cause instanceof Error err) {
+                        throw err;
+                    }
+                    throw new RuntimeException(cause);
+                } catch (CancellationException e) {
+                    if (hardDeadlineExpired(session)) {
+                        throw new DeadlineWaitException();
+                    }
+                    throw e;
+                }
+            }
+        } finally {
+            if (!completed) {
+                worker.interrupt();
+                future.cancel(true);
+            }
+        }
+    }
+
+    private static boolean deadlineExpired(AgentSession session) {
+        return session.deadline != null
+                && (session.deadline.softExpired() || session.deadline.hardExpired());
+    }
+
+    private static boolean hardDeadlineExpired(AgentSession session) {
+        return session.deadline != null && session.deadline.hardExpired();
+    }
+
+    private static boolean isInterruptedLlm(Throwable error) {
+        Throwable cause = ErrorSanitizer.unwrap(error);
+        if (cause instanceof InterruptedException) {
+            return true;
+        }
+        if (cause instanceof LlmException le) {
+            return "interrupted".equals(le.errorCode()) || le.getCause() instanceof InterruptedException;
+        }
+        return cause != null && cause.getCause() instanceof InterruptedException;
     }
 
     private List<LlmMessage> buildMessages(AgentSession session) {
@@ -440,6 +619,12 @@ public class ShoppingAgent implements AutoCloseable {
                                 boolean readTool, CompletableFuture<?> future, boolean reused) {}
 
     private void executeToolCalls(AgentSession session, List<LlmToolCall> calls) {
+        int controlCount = 0;
+        for (LlmToolCall call : calls) {
+            if (isControlTool(call.name())) {
+                controlCount++;
+            }
+        }
         List<PreparedTool> prepared = new ArrayList<>();
         int accepted = 0;
         for (LlmToolCall call : calls) {
@@ -451,19 +636,70 @@ public class ShoppingAgent implements AutoCloseable {
                 continue;
             }
             accepted++;
+            if (deadlineExpired(session)) {
+                prepared.add(new PreparedTool(call, call.name(), null, DEADLINE_TOOL_ERROR,
+                        false, null, false));
+                continue;
+            }
             prepared.add(prepareTool(session, call));
         }
-        for (PreparedTool p : prepared) {
-            String content;
-            if (p.error() != null) {
-                content = errorJson(p.error());
-            } else if (p.readTool()) {
-                content = awaitAndApply(session, p);
-            } else {
-                content = executeControl(session, p);
+        if (controlCount > 1) {
+            for (int i = 0; i < prepared.size(); i++) {
+                PreparedTool p = prepared.get(i);
+                if (isControlTool(p.name()) && p.error() == null) {
+                    prepared.set(i, new PreparedTool(p.call(), p.name(), p.args(),
+                            "multiple control tools are not allowed in one round; call one control tool at a time",
+                            false, null, false));
+                }
+            }
+        }
+        List<String> contents = new ArrayList<>(Collections.nCopies(calls.size(), null));
+        int pendingControlIndex = -1;
+        // Deterministic mixed-batch policy: valid read tools run first in call order,
+        // then at most one control tool runs last. Tool results are appended in original
+        // assistant call order so tool_call_id ordering stays intact.
+        try {
+            for (int i = 0; i < prepared.size(); i++) {
+                PreparedTool p = prepared.get(i);
+                if (p.error() != null) {
+                    contents.set(i, errorJson(p.error()));
+                    continue;
+                }
+                if (p.readTool()) {
+                    contents.set(i, awaitAndApply(session, p));
+                } else {
+                    pendingControlIndex = i;
+                }
+            }
+            if (pendingControlIndex >= 0) {
+                PreparedTool control = prepared.get(pendingControlIndex);
+                if (deadlineExpired(session)) {
+                    contents.set(pendingControlIndex, errorJson(DEADLINE_TOOL_ERROR));
+                } else {
+                    contents.set(pendingControlIndex, executeControl(session, control));
+                }
+            }
+        } catch (RequestInterruptedException e) {
+            for (PreparedTool p : prepared) {
+                if (p.future() != null) {
+                    p.future().cancel(true);
+                }
+                clearDetailPending(session, p);
+            }
+            throw e;
+        }
+        for (int i = 0; i < prepared.size(); i++) {
+            PreparedTool p = prepared.get(i);
+            String content = contents.get(i);
+            if (content == null) {
+                content = errorJson("tool execution failed");
             }
             session.history.add(LlmMessage.tool(p.call().id(), content));
         }
+    }
+
+    private static boolean isControlTool(String name) {
+        return AgentToolCatalog.ASK_USER.equals(name) || AgentToolCatalog.RECOMMEND.equals(name);
     }
 
     private PreparedTool prepareTool(AgentSession session, LlmToolCall call) {
@@ -591,20 +827,52 @@ public class ShoppingAgent implements AutoCloseable {
         Object result = null;
         try {
             if (p.future() != null) {
-                try {
-                    result = p.future().join();
-                } catch (CompletionException e) {
-                    Throwable cause = e.getCause() == null ? e : e.getCause();
-                    String error = readableToolError(cause);
-                    if (!(cause instanceof AgentToolExecutor.RejectedException)) {
-                        recordDetailFailure(session, p, error);
+                while (true) {
+                    if (hardDeadlineExpired(session)) {
+                        p.future().cancel(true);
+                        return errorJson(DEADLINE_TOOL_ERROR);
                     }
-                    return errorJson(error);
-                } catch (RuntimeException e) {
-                    String error = readableToolError(e);
-                    recordDetailFailure(session, p, error);
-                    return errorJson(error);
+                    long remaining = session.deadline.remainingHardMs();
+                    if (remaining <= 0) {
+                        p.future().cancel(true);
+                        return errorJson(DEADLINE_TOOL_ERROR);
+                    }
+                    long waitMs = Math.min(remaining, 50L);
+                    try {
+                        result = p.future().get(waitMs, TimeUnit.MILLISECONDS);
+                        break;
+                    } catch (TimeoutException ignored) {
+                        // Re-check the monotonic deadline while waiting.
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        p.future().cancel(true);
+                        throw new RequestInterruptedException();
+                    } catch (ExecutionException e) {
+                        Throwable cause = e.getCause() == null ? e : e.getCause();
+                        if (deadlineExpired(session)) {
+                            p.future().cancel(true);
+                            return errorJson(DEADLINE_TOOL_ERROR);
+                        }
+                        String error = readableToolError(cause);
+                        if (!(cause instanceof AgentToolExecutor.RejectedException)) {
+                            recordDetailFailure(session, p, error);
+                        }
+                        return errorJson(error);
+                    } catch (CancellationException e) {
+                        if (deadlineExpired(session)) {
+                            return errorJson(DEADLINE_TOOL_ERROR);
+                        }
+                        String error = readableToolError(e);
+                        recordDetailFailure(session, p, error);
+                        return errorJson(error);
+                    }
                 }
+                if (deadlineExpired(session)) {
+                    p.future().cancel(true);
+                    return errorJson(DEADLINE_TOOL_ERROR);
+                }
+            } else if (deadlineExpired(session)) {
+                return errorJson(DEADLINE_TOOL_ERROR);
             }
             try {
                 return applyReadResult(session, p.name(), p.args(), result, p.reused());
@@ -765,6 +1033,8 @@ public class ShoppingAgent implements AutoCloseable {
                 AgentToolArguments.AskUser ask = (AgentToolArguments.AskUser) p.args();
                 session.askUserCount++;
                 session.awaitingUser = true;
+                session.pendingQuestionId = p.call().id();
+                session.pendingQuestion = ask.question();
                 session.assistantMessage = ask.question();
                 if (session.deadline != null) {
                     session.deadline.pause();
@@ -797,11 +1067,18 @@ public class ShoppingAgent implements AutoCloseable {
         if (session.state == AgentState.SEARCH_LOOP || session.state == AgentState.UNDERSTAND) {
             session.transitionTo(AgentState.PRESENT);
         }
+        ensureRecommendationFinalMessage(session);
         session.addProgress("پیشنهادها آماده شد: " + recs.size() + " محصول.");
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", "presented");
         out.put("count", recs.size());
         return Json.write(out);
+    }
+
+    private void ensureRecommendationFinalMessage(AgentSession session) {
+        if (session.assistantMessage == null || session.assistantMessage.isBlank()) {
+            session.assistantMessage = "بر اساس جست‌وجوی انجام‌شده، این پیشنهادها را برای شما آماده کردم.";
+        }
     }
 
     private void finishWithBestFound(AgentSession session, String reason) {
@@ -825,6 +1102,8 @@ public class ShoppingAgent implements AutoCloseable {
                 }
                 session.addProgress("جست‌وجو با بهترین نتایج موجود به پایان رسید.");
             }
+        } else {
+            ensureRecommendationFinalMessage(session);
         }
         if (session.state != AgentState.PRESENT) {
             session.transitionTo(AgentState.PRESENT);
@@ -980,26 +1259,11 @@ public class ShoppingAgent implements AutoCloseable {
     }
 
     private static String readableToolError(Throwable e) {
-        if (e instanceof AgentToolExecutor.RejectedException) {
-            return e.getMessage() == null ? AgentToolExecutor.CAPACITY_ERROR : e.getMessage();
+        Throwable cause = ErrorSanitizer.unwrap(e);
+        if (cause instanceof AgentToolExecutor.RejectedException) {
+            return cause.getMessage() == null ? AgentToolExecutor.CAPACITY_ERROR : cause.getMessage();
         }
-        if (e instanceof BasalamException be) {
-            return switch (be.kind()) {
-                case AUTH -> "Basalam authentication failed (401). Check BASALAM_ACCESS_TOKEN (or legacy BASALAM_TOKEN).";
-                case FORBIDDEN -> "Basalam access forbidden (403). Required scope may be missing.";
-                case CONFIG -> "Basalam configuration error: " + be.getMessage();
-                case TIMEOUT -> "Basalam request timed out.";
-                case NETWORK -> "Basalam network error.";
-                case PARSE -> "Basalam response shape could not be parsed.";
-                case NOT_ALLOWED -> "Endpoint is not allow-listed.";
-                default -> "Basalam HTTP error: " + be.statusCode();
-            };
-        }
-        if (e instanceof LlmException le) {
-            return "LLM error: " + le.getMessage();
-        }
-        String msg = e.getMessage();
-        return msg == null || msg.isBlank() ? "tool execution failed" : msg;
+        return ErrorSanitizer.toolError(cause);
     }
 
     private void fail(AgentSession session, String message) {
@@ -1011,9 +1275,8 @@ public class ShoppingAgent implements AutoCloseable {
         session.addProgress(message);
     }
 
-    private static String safeMessage(Throwable e) {
-        String msg = e.getMessage();
-        return msg == null || msg.isBlank() ? e.getClass().getSimpleName() : msg;
+    private static String sanitizeCheckoutMessage(String message) {
+        return ErrorSanitizer.safeDisplayMessage(message, ErrorSanitizer.unexpectedCheckoutFailure());
     }
 
     // ---------------------------------------------------------------------

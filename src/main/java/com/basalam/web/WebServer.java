@@ -1,8 +1,10 @@
 package com.basalam.web;
 
 import com.basalam.agent.AgentSession;
+import com.basalam.agent.AgentState;
 import com.basalam.agent.ShoppingAgent;
 import com.basalam.config.AppConfig;
+import com.basalam.util.ErrorSanitizer;
 import com.basalam.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpExchange;
@@ -99,9 +101,10 @@ public class WebServer {
             }
             sendJson(exchange, 404, Map.of("error", "مسیر پیدا نشد."));
         } catch (IllegalArgumentException e) {
-            sendJson(exchange, 400, Map.of("error", safeMessage(e)));
+            sendJson(exchange, 400, Map.of("error",
+                    ErrorSanitizer.publicValidationMessage(e, "درخواست نامعتبر است.")));
         } catch (Exception e) {
-            sendJson(exchange, 500, Map.of("error", "خطای داخلی سرور: " + safeMessage(e)));
+            sendJson(exchange, 500, Map.of("error", ErrorSanitizer.publicServerError()));
         }
     }
 
@@ -157,12 +160,20 @@ public class WebServer {
             return;
         }
         synchronized (session) {
-            if (!session.awaitingUser) {
+            if (!session.awaitingUser
+                    || session.state != AgentState.UNDERSTAND
+                    || session.pendingQuestionId == null
+                    || session.pendingQuestionId.isBlank()) {
                 sendJson(exchange, 409, Map.of("error", "در حال حاضر پرسشی در انتظار پاسخ نیست."));
                 return;
             }
             if (session.busy) {
                 sendJson(exchange, 409, Map.of("error", "درخواست قبلی هنوز در حال پردازش است."));
+                return;
+            }
+            if (session.deadline != null
+                    && (session.deadline.softExpired() || session.deadline.hardExpired())) {
+                sendJson(exchange, 409, Map.of("error", "مهلت پاسخ به این پرسش تمام شده است."));
                 return;
             }
             session.busy = true;
@@ -198,7 +209,9 @@ public class WebServer {
             try {
                 agent.selectProduct(session, pidNode.asLong());
             } catch (IllegalStateException | IllegalArgumentException e) {
-                sendJson(exchange, 409, Map.of("error", safeMessage(e)));
+                sendJson(exchange, 409, Map.of("error",
+                        ErrorSanitizer.publicValidationMessage(new IllegalArgumentException(e.getMessage()),
+                                "امکان انتخاب محصول در این مرحله نیست.")));
                 return;
             }
         }
@@ -220,7 +233,7 @@ public class WebServer {
             try {
                 agent.refreshCheckout(session);
             } catch (RuntimeException e) {
-                session.checkoutMessage = "خطا در بررسی فاکتور: " + safeMessage(e);
+                session.checkoutMessage = ErrorSanitizer.unexpectedCheckoutFailure();
                 session.addProgress(session.checkoutMessage);
             } finally {
                 endBusy(session);
@@ -249,7 +262,7 @@ public class WebServer {
             try {
                 agent.confirmPayment(session, confirmationId);
             } catch (RuntimeException e) {
-                session.paymentMessage = "خطا در پرداخت: " + safeMessage(e);
+                session.paymentMessage = ErrorSanitizer.unexpectedPaymentFailure();
                 session.addProgress(session.paymentMessage);
             } finally {
                 endBusy(session);
@@ -273,7 +286,7 @@ public class WebServer {
             try {
                 agent.verifyPayment(session);
             } catch (RuntimeException e) {
-                session.paymentMessage = "خطا در بررسی وضعیت پرداخت: " + safeMessage(e);
+                session.paymentMessage = ErrorSanitizer.unexpectedPaymentVerificationFailure();
                 session.addProgress(session.paymentMessage);
             } finally {
                 endBusy(session);
@@ -373,10 +386,5 @@ public class WebServer {
         } catch (IOException e) {
             throw new IllegalStateException("Cannot load index.html", e);
         }
-    }
-
-    private static String safeMessage(Throwable e) {
-        String m = e.getMessage();
-        return m == null || m.isBlank() ? e.getClass().getSimpleName() : m;
     }
 }

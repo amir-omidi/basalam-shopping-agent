@@ -35,11 +35,19 @@ public class Deadline {
     }
 
     public synchronized long elapsedMs() {
-        long total = accumulatedNanos;
-        if (running) {
-            total += Math.max(0, nanoTime.getAsLong() - resumedAtNanos);
-        }
-        return total / 1_000_000L;
+        return elapsedNanos() / 1_000_000L;
+    }
+
+    public synchronized long remainingSoftMs() {
+        return Math.max(0, softMs - elapsedMs());
+    }
+
+    public synchronized long remainingHardMs() {
+        return Math.max(0, hardMs - elapsedMs());
+    }
+
+    public synchronized long remainingMs(long limitMs) {
+        return Math.max(0, limitMs - elapsedMs());
     }
 
     public synchronized boolean softExpired() {
@@ -50,7 +58,15 @@ public class Deadline {
         return elapsedMs() >= hardMs;
     }
 
-    public boolean running() {
+    public synchronized boolean running() {
         return running;
+    }
+
+    private long elapsedNanos() {
+        long total = accumulatedNanos;
+        if (running) {
+            total += Math.max(0, nanoTime.getAsLong() - resumedAtNanos);
+        }
+        return total;
     }
 }

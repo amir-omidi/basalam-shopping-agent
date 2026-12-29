@@ -23,6 +23,7 @@ public class FakeLlmClient implements LlmClient {
 
     private final Handler handler;
     public final List<LlmRequest> requests = new ArrayList<>();
+    public final List<Long> timeoutMs = new ArrayList<>();
     private int calls;
 
     public FakeLlmClient(Handler handler) {
@@ -31,8 +32,24 @@ public class FakeLlmClient implements LlmClient {
 
     @Override
     public LlmResponse chat(LlmRequest request) {
+        return handleRequest(request, null);
+    }
+
+    @Override
+    public LlmResponse chat(LlmRequest request, long timeout) {
+        return handleRequest(request, timeout);
+    }
+
+    private LlmResponse handleRequest(LlmRequest request, Long timeout) {
         requests.add(request);
+        if (timeout != null) {
+            timeoutMs.add(timeout);
+        }
         return handler.handle(request, calls++);
+    }
+
+    public static LlmResponse withFinish(LlmResponse response, String finishReason) {
+        return new LlmResponse(response.message(), response.usage(), finishReason);
     }
 
     public static LlmResponse toolCalls(int promptTokens, int completionTokens, LlmToolCall... calls) {

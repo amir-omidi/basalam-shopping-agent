@@ -60,9 +60,15 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
 
     @Override
     public LlmResponse chat(LlmRequest request) {
+        return chat(request, config.llmTimeoutMs);
+    }
+
+    @Override
+    public LlmResponse chat(LlmRequest request, long timeoutMs) {
         if (config.llmBaseUrl.isBlank() || config.llmApiKey.isBlank() || config.llmModel.isBlank()) {
             throw new LlmException("LLM is not configured");
         }
+        long effectiveTimeoutMs = Math.max(1, Math.min(config.llmTimeoutMs, timeoutMs));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", config.llmModel);
         body.put("messages", serializeMessages(request.messages()));
@@ -74,7 +80,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             body.put("response_format", request.responseFormat());
         }
         HttpRequest httpRequest = HttpRequest.newBuilder(endpoint)
-                .timeout(Duration.ofMillis(config.llmTimeoutMs))
+                .timeout(Duration.ofMillis(effectiveTimeoutMs))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer " + config.llmApiKey)
