@@ -970,8 +970,9 @@ public class ShoppingAgent {
     private static String readableToolError(Throwable e) {
         if (e instanceof BasalamException be) {
             return switch (be.kind()) {
-                case AUTH -> "Basalam authentication failed (401). Check BASALAM_TOKEN.";
+                case AUTH -> "Basalam authentication failed (401). Check BASALAM_ACCESS_TOKEN (or legacy BASALAM_TOKEN).";
                 case FORBIDDEN -> "Basalam access forbidden (403). Required scope may be missing.";
+                case CONFIG -> "Basalam configuration error: " + be.getMessage();
                 case TIMEOUT -> "Basalam request timed out.";
                 case NETWORK -> "Basalam network error.";
                 case PARSE -> "Basalam response shape could not be parsed.";

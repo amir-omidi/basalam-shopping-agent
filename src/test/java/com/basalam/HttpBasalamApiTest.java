@@ -10,6 +10,7 @@ import com.basalam.model.Invoice;
 import com.basalam.model.PaymentCallResult;
 import com.basalam.model.Product;
 import com.basalam.model.ShippingInfo;
+import com.basalam.model.UserProfile;
 import com.basalam.support.TestData;
 import com.basalam.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -34,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -50,7 +52,7 @@ class HttpBasalamApiTest {
 
     record Response(int status, String body, long delayMs) {}
 
-    record Recorded(String method, String path, String query, String auth, String body) {}
+    record Recorded(String method, String path, String query, String auth, String body, String withOutVendor) {}
 
     @BeforeEach
     void startServer() throws IOException {
@@ -67,7 +69,8 @@ class HttpBasalamApiTest {
                     path,
                     exchange.getRequestURI().getRawQuery(),
                     exchange.getRequestHeaders().getFirst("Authorization"),
-                    body));
+                    body,
+                    exchange.getRequestHeaders().getFirst("with-out-vendor")));
             hits.computeIfAbsent(path, k -> new AtomicInteger()).incrementAndGet();
             Responder responder = responders.get(exchange.getRequestMethod() + " " + path);
             Response response;
@@ -105,9 +108,14 @@ class HttpBasalamApiTest {
     }
 
     private HttpBasalamApi api(int maxRetries, int requestTimeoutMs) {
+        return api(maxRetries, requestTimeoutMs, "test-token-not-real", "");
+    }
+
+    private HttpBasalamApi api(int maxRetries, int requestTimeoutMs, String token, String refreshToken) {
         AppConfig config = TestData.config()
                 .basalamBaseUrl("http://127.0.0.1:" + server.getAddress().getPort())
-                .basalamToken("test-token-not-real")
+                .basalamToken(token)
+                .basalamRefreshToken(refreshToken)
                 .priceUnit(PriceUnit.TOMAN)
                 .httpMaxRetries(maxRetries)
                 .httpConnectTimeoutMs(500)
@@ -202,7 +210,10 @@ class HttpBasalamApiTest {
         assertEquals(1_500_000L, api.getWalletBalance(4242).rawAmount());
 
         Recorded meRequest = requests.stream().filter(r -> r.path().equals("/v1/users/me")).findFirst().orElseThrow();
+        assertEquals("GET", meRequest.method());
+        assertEquals("/v1/users/me", meRequest.path());
         assertEquals("Bearer test-token-not-real", meRequest.auth());
+        assertEquals("true", meRequest.withOutVendor());
         Recorded balanceRequest = requests.stream().filter(r -> r.path().equals("/v1/users/4242/balance")).findFirst().orElseThrow();
         JsonNode balanceBody = Json.parse(balanceRequest.body());
         assertTrue(balanceBody.get("filters").isArray());
@@ -295,11 +306,155 @@ class HttpBasalamApiTest {
     }
 
     @Test
-    void authFailureIsNotRetried() {
-        respond("GET", "/v1/users/me", 401, "{\"detail\":\"unauthorized\"}");
+    void getMeSendsBearerAndOptionalHeaderAndParsesMinimalProfile() {
+        respond("GET", "/v1/users/me", 200, """
+                {"id":4242,"name":"کاربر نمونه","mobile":"09120000000","email":"secret@example.test"}
+                """);
         HttpBasalamApi api = api(2, 2000);
+
+        UserProfile me = api.getMe();
+
+        assertEquals(4242L, me.id());
+        assertEquals("کاربر نمونه", me.name());
+        assertEquals(1, requests.size());
+        Recorded request = requests.get(0);
+        assertEquals("GET", request.method());
+        assertEquals("/v1/users/me", request.path());
+        assertNull(request.query());
+        assertEquals("Bearer test-token-not-real", request.auth());
+        assertEquals("true", request.withOutVendor());
+        assertEquals("", request.body());
+    }
+
+    @Test
+    void missingOrBlankAccessTokenFailsClosedBeforeNetwork() {
+        respond("GET", "/v1/users/me", 200, fixture("me.json"));
+        AppConfig config = TestData.config()
+                .basalamBaseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+                .basalamToken("   ")
+                .build();
+        HttpBasalamApi api = new HttpBasalamApi(config);
+
+        BasalamException meError = assertThrows(BasalamException.class, api::getMe);
+        assertEquals(BasalamException.Kind.CONFIG, meError.kind());
+        assertEquals(0, meError.statusCode());
+        assertTrue(meError.getMessage().contains("BASALAM_ACCESS_TOKEN"));
+        assertTrue(meError.getMessage().contains("BASALAM_TOKEN"));
+
+        BasalamException balanceError = assertThrows(BasalamException.class, () -> api.getWalletBalance(4242L));
+        assertEquals(BasalamException.Kind.CONFIG, balanceError.kind());
+        assertTrue(requests.isEmpty());
+        assertTrue(hits.isEmpty());
+    }
+
+    @Test
+    void authFailureIsNotRetriedAndDoesNotLeakTokenRefreshTokenOrBody() {
+        String access = "test-token-not-real";
+        String refresh = "test-refresh-token-not-real";
+        String body = "{\"http_status\":401,\"message\":\"Unauthorized " + access + " " + refresh
+                + "\",\"errors\":[{\"code\":401,\"message\":\"bad credential\",\"fields\":[]}]}";
+        respond("GET", "/v1/users/me", 401, body);
+        HttpBasalamApi api = api(2, 2000, access, refresh);
+
         BasalamException auth = assertThrows(BasalamException.class, api::getMe);
         assertEquals(BasalamException.Kind.AUTH, auth.kind());
+        assertEquals(401, auth.statusCode());
         assertEquals(1, hits.get("/v1/users/me").get());
+        assertEquals(1, requests.size());
+        assertEquals("/v1/users/me", requests.get(0).path());
+        assertEquals("Bearer " + access, requests.get(0).auth());
+        assertEquals("", requests.get(0).body());
+        assertFalse(auth.getMessage().contains(access));
+        assertFalse(auth.getMessage().contains(refresh));
+        assertFalse(auth.getMessage().contains("bad credential"));
+        assertFalse(auth.getMessage().contains("Unauthorized"));
+    }
+
+    @Test
+    void forbiddenFailureIsNotRetriedAndMapsSafely() {
+        String body = "{\"http_status\":403,\"message\":\"Forbidden test-token-not-real\","
+                + "\"errors\":[{\"code\":403,\"message\":\"missing scope\",\"fields\":[]}]}";
+        respond("GET", "/v1/users/me", 403, body);
+        HttpBasalamApi api = api(2, 2000);
+
+        BasalamException forbidden = assertThrows(BasalamException.class, api::getMe);
+        assertEquals(BasalamException.Kind.FORBIDDEN, forbidden.kind());
+        assertEquals(403, forbidden.statusCode());
+        assertEquals(1, hits.get("/v1/users/me").get());
+        assertFalse(forbidden.getMessage().contains("test-token-not-real"));
+        assertFalse(forbidden.getMessage().contains("missing scope"));
+    }
+
+    @Test
+    void httpAndValidationErrorsAreMappedSafelyWithoutRetry() {
+        respond("GET", "/v1/users/me", 404, "{\"detail\":\"not found test-token-not-real\"}");
+        HttpBasalamApi api = api(2, 2000);
+        BasalamException notFound = assertThrows(BasalamException.class, api::getMe);
+        assertEquals(BasalamException.Kind.HTTP, notFound.kind());
+        assertEquals(404, notFound.statusCode());
+        assertEquals(1, hits.get("/v1/users/me").get());
+        assertFalse(notFound.getMessage().contains("test-token-not-real"));
+        assertFalse(notFound.getMessage().contains("not found"));
+
+        requests.clear();
+        hits.clear();
+        respond("GET", "/v1/users/me", 422,
+                "{\"detail\":[{\"loc\":[\"header\",\"with-out-vendor\"],\"msg\":\"bad\",\"type\":\"value_error\"}]}");
+        BasalamException validation = assertThrows(BasalamException.class, api::getMe);
+        assertEquals(BasalamException.Kind.HTTP, validation.kind());
+        assertEquals(422, validation.statusCode());
+        assertEquals(1, hits.get("/v1/users/me").get());
+        assertFalse(validation.getMessage().contains("test-token-not-real"));
+        assertFalse(validation.getMessage().contains("value_error"));
+    }
+
+    @Test
+    void invalidProfileResponsesFailWithParseErrorsAndNoSecrets() {
+        HttpBasalamApi api = api(0, 2000);
+        for (String invalid : List.of("{not-json", "{}", "[]", "{\"name\":\"no id\"}")) {
+            requests.clear();
+            hits.clear();
+            respond("GET", "/v1/users/me", 200, invalid);
+            BasalamException parse = assertThrows(BasalamException.class, api::getMe);
+            assertEquals(BasalamException.Kind.PARSE, parse.kind());
+            assertFalse(parse.getMessage().contains("test-token-not-real"));
+        }
+    }
+
+    @Test
+    void timeoutAndNetworkErrorsAreMappedSafely() {
+        responders.put("GET /v1/users/me", (ex, body) -> new Response(200, fixture("me.json"), 500));
+        HttpBasalamApi api = api(0, 150);
+        BasalamException timeout = assertThrows(BasalamException.class, api::getMe);
+        assertEquals(BasalamException.Kind.TIMEOUT, timeout.kind());
+        assertFalse(timeout.getMessage().contains("test-token-not-real"));
+        assertEquals(1, hits.get("/v1/users/me").get());
+
+        AppConfig unreachable = TestData.config()
+                .basalamBaseUrl("http://127.0.0.1:1")
+                .basalamToken("test-token-not-real")
+                .httpConnectTimeoutMs(200)
+                .httpRequestTimeoutMs(200)
+                .httpMaxRetries(0)
+                .build();
+        BasalamException network = assertThrows(BasalamException.class, new HttpBasalamApi(unreachable)::getMe);
+        assertTrue(network.kind() == BasalamException.Kind.NETWORK || network.kind() == BasalamException.Kind.TIMEOUT);
+        assertFalse(network.getMessage().contains("test-token-not-real"));
+    }
+
+    @Test
+    void tokenWithLineBreakFailsClosedWithoutLeakingToken() {
+        String broken = "fake-token\r\nInjected: yes";
+        AppConfig config = TestData.config()
+                .basalamBaseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+                .basalamToken(broken)
+                .build();
+        HttpBasalamApi api = new HttpBasalamApi(config);
+
+        BasalamException error = assertThrows(BasalamException.class, api::getMe);
+        assertEquals(BasalamException.Kind.CONFIG, error.kind());
+        assertFalse(error.getMessage().contains("fake-token"));
+        assertFalse(error.getMessage().contains("Injected"));
+        assertTrue(requests.isEmpty());
     }
 }

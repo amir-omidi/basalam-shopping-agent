@@ -20,6 +20,8 @@ public final class AppConfig {
     public final String basalamBaseUrl;
     public final String basalamToken;
     public final String basalamRefreshToken;
+    private final boolean basalamCanonicalTokenConfigured;
+    private final boolean basalamLegacyTokenConfigured;
     public final String llmProvider;
     public final String llmBaseUrl;
     public final String llmApiKey;
@@ -46,8 +48,10 @@ public final class AppConfig {
 
     private AppConfig(Builder b) {
         this.basalamBaseUrl = stripTrailingSlash(b.basalamBaseUrl);
-        this.basalamToken = b.basalamToken;
-        this.basalamRefreshToken = b.basalamRefreshToken;
+        this.basalamToken = trimToEmpty(b.basalamToken);
+        this.basalamRefreshToken = trimToEmpty(b.basalamRefreshToken);
+        this.basalamCanonicalTokenConfigured = b.basalamCanonicalTokenConfigured;
+        this.basalamLegacyTokenConfigured = b.basalamLegacyTokenConfigured;
         this.llmProvider = normalizeProvider(b.llmProvider);
         this.llmBaseUrl = stripTrailingSlash(b.llmBaseUrl);
         this.llmApiKey = b.llmApiKey;
@@ -101,15 +105,19 @@ public final class AppConfig {
             llmModel = value(vars, "LLM_MODEL", "");
         }
 
-        String basalamToken = value(vars, "BASALAM_TOKEN", "");
-        if (basalamToken.isBlank()) {
-            basalamToken = value(vars, "BASALAM_ACCESS_TOKEN", "");
-        }
+        String basalamAccessToken = value(vars, "BASALAM_ACCESS_TOKEN", "");
+        String basalamLegacyToken = value(vars, "BASALAM_TOKEN", "");
+        boolean basalamCanonicalTokenConfigured = !basalamAccessToken.isBlank();
+        boolean basalamLegacyTokenConfigured = !basalamLegacyToken.isBlank();
+        // The canonical variable wins; the legacy variable is only a fallback.
+        String basalamToken = basalamCanonicalTokenConfigured ? basalamAccessToken : basalamLegacyToken;
 
         return new Builder()
                 .basalamBaseUrl(value(vars, "BASALAM_BASE_URL", "https://openapi.basalam.com"))
                 .basalamToken(basalamToken)
                 .basalamRefreshToken(value(vars, "BASALAM_REFRESH_TOKEN", ""))
+                .basalamCanonicalTokenConfigured(basalamCanonicalTokenConfigured)
+                .basalamLegacyTokenConfigured(basalamLegacyTokenConfigured)
                 .llmProvider(provider)
                 .llmBaseUrl(llmBaseUrl)
                 .llmApiKey(llmApiKey)
@@ -182,6 +190,28 @@ public final class AppConfig {
         return warnings;
     }
 
+    public boolean basalamTokenConfigured() {
+        return !basalamToken.isBlank();
+    }
+
+    /**
+     * Configuration warnings for Basalam credentials. Never includes credential values.
+     */
+    public List<String> basalamConfigWarnings() {
+        List<String> warnings = new ArrayList<>();
+        if (basalamLegacyTokenConfigured) {
+            if (basalamCanonicalTokenConfigured) {
+                warnings.add("Legacy BASALAM_TOKEN is set but ignored because BASALAM_ACCESS_TOKEN takes precedence; remove BASALAM_TOKEN.");
+            } else {
+                warnings.add("BASALAM_TOKEN is deprecated and currently used as a fallback; set BASALAM_ACCESS_TOKEN instead.");
+            }
+        }
+        if (!basalamRefreshToken.isBlank()) {
+            warnings.add("BASALAM_REFRESH_TOKEN is configured but unused; token refresh is not implemented because the API documentation does not define a refresh endpoint.");
+        }
+        return warnings;
+    }
+
     public boolean realPaymentReady() {
         return enableRealPayment
                 && maxPaymentAmountToman > 0
@@ -210,6 +240,10 @@ public final class AppConfig {
     private static String normalizeProvider(String provider) {
         String p = provider == null ? "" : provider.trim().toLowerCase(Locale.ROOT);
         return p.isBlank() ? DEFAULT_LLM_PROVIDER : p;
+    }
+
+    private static String trimToEmpty(String value) {
+        return value == null ? "" : value.trim();
     }
 
     private static String stripTrailingSlash(String value) {
@@ -261,6 +295,8 @@ public final class AppConfig {
         private String basalamBaseUrl = "https://openapi.basalam.com";
         private String basalamToken = "";
         private String basalamRefreshToken = "";
+        private boolean basalamCanonicalTokenConfigured;
+        private boolean basalamLegacyTokenConfigured;
         private String llmProvider = DEFAULT_LLM_PROVIDER;
         private String llmBaseUrl = "";
         private String llmApiKey = "";
@@ -288,6 +324,8 @@ public final class AppConfig {
         public Builder basalamBaseUrl(String v) { this.basalamBaseUrl = v; return this; }
         public Builder basalamToken(String v) { this.basalamToken = v; return this; }
         public Builder basalamRefreshToken(String v) { this.basalamRefreshToken = v; return this; }
+        public Builder basalamCanonicalTokenConfigured(boolean v) { this.basalamCanonicalTokenConfigured = v; return this; }
+        public Builder basalamLegacyTokenConfigured(boolean v) { this.basalamLegacyTokenConfigured = v; return this; }
         public Builder llmProvider(String v) { this.llmProvider = v; return this; }
         public Builder llmBaseUrl(String v) { this.llmBaseUrl = v; return this; }
         public Builder llmApiKey(String v) { this.llmApiKey = v; return this; }

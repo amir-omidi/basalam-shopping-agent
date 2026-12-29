@@ -115,8 +115,14 @@ public class HttpBasalamApi implements BasalamApi {
 
     @Override
     public UserProfile getMe() {
+        requireAccessToken("GET /v1/users/me");
+        // GET /v1/users/me is the documented HTTPBearer identity endpoint. The optional
+        // with-out-vendor header is documented as a boolean; preserve the existing true value.
         String raw = send("GET", "/v1/users/me", null, null, true, Map.of("with-out-vendor", "true"));
         JsonNode root = parse(raw);
+        if (!root.isObject()) {
+            throw new BasalamException(BasalamException.Kind.PARSE, "User profile response is not a JSON object");
+        }
         long id = longField(root, "id", 0);
         if (id <= 0) {
             throw new BasalamException(BasalamException.Kind.PARSE, "User profile has no id");
@@ -126,6 +132,7 @@ public class HttpBasalamApi implements BasalamApi {
 
     @Override
     public WalletBalance getWalletBalance(long userId) {
+        requireAccessToken("POST /v1/users/" + userId + "/balance");
         String raw = send("POST", "/v1/users/" + userId + "/balance", null, Json.write(balanceFilterBody()), true);
         JsonNode root = parse(raw);
         Long amount = findFirstNumber(root);
@@ -210,6 +217,10 @@ public class HttpBasalamApi implements BasalamApi {
                         .header("Accept", "application/json")
                         .header("User-Agent", "basalam-shopping-agent/1.0");
                 if (!config.basalamToken.isBlank()) {
+                    if (config.basalamToken.indexOf('\r') >= 0 || config.basalamToken.indexOf('\n') >= 0) {
+                        throw new BasalamException(BasalamException.Kind.CONFIG,
+                                "Basalam access token contains invalid line-break characters");
+                    }
                     rb.header("Authorization", "Bearer " + config.basalamToken);
                 }
                 for (Map.Entry<String, String> h : extraHeaders.entrySet()) {
@@ -249,6 +260,18 @@ public class HttpBasalamApi implements BasalamApi {
         throw last == null ? new BasalamException(BasalamException.Kind.NETWORK, "Basalam request failed") : last;
     }
 
+    private void requireAccessToken(String operation) {
+        if (config.basalamToken == null || config.basalamToken.isBlank()) {
+            throw new BasalamException(BasalamException.Kind.CONFIG,
+                    "Basalam access token is not configured; set BASALAM_ACCESS_TOKEN "
+                            + "(legacy BASALAM_TOKEN fallback is also empty) before calling " + operation);
+        }
+        if (config.basalamToken.indexOf('\r') >= 0 || config.basalamToken.indexOf('\n') >= 0) {
+            throw new BasalamException(BasalamException.Kind.CONFIG,
+                    "Basalam access token contains invalid line-break characters");
+        }
+    }
+
     private static void sleepBackoff(int attempt) {
         try {
             Thread.sleep(150L * (1L << Math.min(attempt, 4)));
@@ -265,7 +288,9 @@ public class HttpBasalamApi implements BasalamApi {
             }
             return node;
         } catch (IOException e) {
-            throw new BasalamException(BasalamException.Kind.PARSE, "Invalid JSON response from Basalam", e);
+            // Do not attach the Jackson exception as a cause: its message can include
+            // a snippet of the response body, which may contain sensitive profile data.
+            throw new BasalamException(BasalamException.Kind.PARSE, "Invalid JSON response from Basalam");
         }
     }
 

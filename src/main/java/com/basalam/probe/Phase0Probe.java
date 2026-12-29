@@ -66,10 +66,14 @@ public final class Phase0Probe {
         }
 
         System.out.println("Phase 0 probe starting (max " + MAX_CALLS + " read calls).");
-        System.out.println("BASALAM_TOKEN configured: " + !config.basalamToken.isBlank());
+        System.out.println("Basalam access token configured: " + config.basalamTokenConfigured());
         System.out.println("Basalam base URL: " + config.basalamBaseUrl);
-        if (config.basalamToken.isBlank()) {
-            System.out.println("WARNING: BASALAM_TOKEN is not set. Read-only public endpoints may still work, but user endpoints will fail with 401.");
+        for (String warning : config.basalamConfigWarnings()) {
+            System.out.println("WARNING: " + warning);
+        }
+        if (!config.basalamTokenConfigured()) {
+            System.out.println("WARNING: BASALAM_ACCESS_TOKEN is not set (legacy BASALAM_TOKEN fallback is also empty). "
+                    + "Read-only public endpoints may still work, but user endpoints will fail with 401.");
         }
 
         JsonNode searchJson = call("01-search", "POST", "/v1/products/search", null,
@@ -219,7 +223,7 @@ public final class Phase0Probe {
         md.append("# گزارش فاز ۰ — بررسی API باسلام\n\n");
         md.append("- زمان اجرا: ").append(Instant.now()).append("\n");
         md.append("- آدرس پایه: `").append(config.basalamBaseUrl).append("`\n");
-        md.append("- `BASALAM_TOKEN` تنظیم شده: ").append(!config.basalamToken.isBlank() ? "بله" : "خیر").append("\n");
+        md.append("- `BASALAM_ACCESS_TOKEN` (یا fallback قدیمی `BASALAM_TOKEN`) تنظیم شده: ").append(config.basalamTokenConfigured() ? "بله" : "خیر").append("\n");
         md.append("- تعداد فراخوانی‌های انجام‌شده: ").append(callCount).append(" از حداکثر ").append(MAX_CALLS).append("\n");
         md.append("- واحد پول پیکربندی‌شده: `").append(config.priceUnit.name()).append("`\n\n");
 
@@ -281,7 +285,7 @@ public final class Phase0Probe {
         md.append("3. پرداخت فقط پس از کلیک تأیید کاربر و بسته به شناسه و مبلغ دقیق فاکتور؛ پرداخت واقعی به‌صورت پیش‌فرض خاموش و در نبود تنظیمات تأییدشده مسدود است.\n");
         md.append("4. حالت نمایشی پیش‌فرض برای دمو بدون هیچ فراخوانی نوشتنی.\n\n");
         md.append("## وضعیت فاز ۰\n\n");
-        md.append("- **تأیید فاز ۰ نیازمند اجرای مجدد این probe با `BASALAM_TOKEN` معتبر و دسترسی شبکه به `openapi.basalam.com` است.**\n");
+        md.append("- **تأیید فاز ۰ نیازمند اجرای مجدد این probe با `BASALAM_ACCESS_TOKEN` معتبر (یا fallback قدیمی `BASALAM_TOKEN`) و دسترسی شبکه به `openapi.basalam.com` است.**\n");
         md.append("- تا آن زمان، پرداخت واقعی عمداً fail-closed است و هیچ endpoint حدس‌زده‌شده‌ای استفاده نمی‌شود.\n");
 
         try {

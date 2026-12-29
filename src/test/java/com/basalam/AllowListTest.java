@@ -45,4 +45,13 @@ class AllowListTest {
         assertFalse(AllowList.isAllowed("POST", "/v1/users/1/balance/extra"));
         assertFalse(AllowList.isAllowed("POST", "/v1/products/search?x=1"));
     }
+
+    @Test
+    void neverAllowsUndocumentedTokenOrRefreshEndpoints() {
+        assertFalse(AllowList.isAllowed("POST", "/v1/auth/refresh"));
+        assertFalse(AllowList.isAllowed("POST", "/v1/users/me/refresh"));
+        assertFalse(AllowList.isAllowed("POST", "/v1/token/refresh"));
+        assertFalse(AllowList.isAllowed("GET", "/v1/auth/token"));
+        assertFalse(AllowList.isAllowed("POST", "/v1/login"));
+    }
 }

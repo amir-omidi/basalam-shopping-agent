@@ -2,6 +2,7 @@ package com.basalam;
 
 import com.basalam.agent.ShoppingAgent;
 import com.basalam.basalam.BasalamApi;
+import com.basalam.basalam.BasalamAuthCheck;
 import com.basalam.basalam.HttpBasalamApi;
 import com.basalam.checkout.CheckoutGateway;
 import com.basalam.checkout.ManualCheckoutGateway;
@@ -28,6 +29,13 @@ public final class Main {
         }
         if (args != null && args.length > 0 && "connectivity".equalsIgnoreCase(args[0])) {
             boolean ok = FreeModelConnectivityCheck.run(AppConfig.fromEnv(), System.out);
+            if (!ok) {
+                System.exit(1);
+            }
+            return;
+        }
+        if (args != null && args.length > 0 && "auth-check".equalsIgnoreCase(args[0])) {
+            boolean ok = BasalamAuthCheck.run(AppConfig.fromEnv(), System.out);
             if (!ok) {
                 System.exit(1);
             }
@@ -80,8 +88,12 @@ public final class Main {
         for (String warning : config.llmValidationWarnings()) {
             System.out.println("WARNING: " + warning);
         }
-        if (config.manualMode() && config.basalamToken.isBlank()) {
-            System.out.println("WARNING: BASALAM_TOKEN is not set; user endpoints (wallet, invoices, orders) will fail.");
+        if (config.manualMode() && !config.basalamTokenConfigured()) {
+            System.out.println("WARNING: BASALAM_ACCESS_TOKEN is not set (legacy BASALAM_TOKEN fallback is also empty); "
+                    + "authenticated user endpoints (e.g. /v1/users/me, wallet, invoices, orders) will fail.");
+        }
+        for (String warning : config.basalamConfigWarnings()) {
+            System.out.println("WARNING: " + warning);
         }
         if (config.manualMode() && !config.realPaymentReady()) {
             List<String> missing = config.missingRealPaymentSettings();
@@ -96,12 +108,14 @@ public final class Main {
         System.out.println("Usage:");
         System.out.println("  java -cp ... com.basalam.Main                 Start the local web UI (127.0.0.1 only)");
         System.out.println("  java -cp ... com.basalam.Main connectivity    Run the real FreeModel connectivity and tool-calling check");
+        System.out.println("  java -cp ... com.basalam.Main auth-check     Verify BASALAM_ACCESS_TOKEN via GET /v1/users/me (read-only)");
         System.out.println("  java -cp ... com.basalam.Main probe           Run the Phase 0 read-only probe");
         System.out.println();
         System.out.println("Environment variables (also loaded from .env, real env wins):");
         System.out.println("  LLM_PROVIDER=freemodel");
         System.out.println("  FREEMODEL_BASE_URL=https://freemodel.in/v1, FREEMODEL_API_KEY, FREEMODEL_MODEL=glm-5.3-flash");
-        System.out.println("  BASALAM_TOKEN (or BASALAM_ACCESS_TOKEN), BASALAM_BASE_URL");
+        System.out.println("  BASALAM_ACCESS_TOKEN (canonical; legacy BASALAM_TOKEN fallback), BASALAM_BASE_URL");
+        System.out.println("  BASALAM_REFRESH_TOKEN (loaded but unused; token refresh is not documented/implemented)");
         System.out.println("  CHECKOUT_MODE=mock|manual (default manual)");
         System.out.println("  ENABLE_REAL_PAYMENT=true, MAX_PAYMENT_AMOUNT, BASALAM_PAY_DRIVER, BASALAM_PAYMENT_CALLBACK");
         System.out.println("  BASALAM_PRICE_UNIT=RIAL|TOMAN|UNKNOWN, PORT (default 8080)");

@@ -2,7 +2,7 @@
 
 یک دستیار خرید هدیهٔ فارسی‌زبان که درخواست کاربر را می‌فهمد، با حلقهٔ LLM و ابزارهای تایپ‌دار در کاتالوگ باسلام جست‌وجو می‌کند، محصولات را در کد فیلتر و مقایسه می‌کند، پیشنهادهای فارسی می‌دهد و خرید را تا پرداخت همراهی می‌کند. رابط کاربری یک صفحهٔ محلی راست‌به‌چپ فارسی است که فقط روی `127.0.0.1` سرو می‌شود.
 
-> **وضعیت صادقانه:** ارائه‌دهندهٔ فعال LLM اکنون **FreeModel** با مدل `glm-5.3-flash` است و کلاینت، انتخاب ارائه‌دهنده از طریق پیکربندی، مدیریت خطاها و تست‌های ساخت درخواست/tool calling با HTTP جعلی آماده و سبز هستند. اما در محیط فعلی `FREEMODEL_API_KEY` خالی بود؛ بنابراین اتصال واقعی به FreeModel و tool calling زنده **هنوز تأیید نشده** است. همچنین `BASALAM_TOKEN` تنظیم نبود و اتصال HTTPS به `openapi.basalam.com` در Probe فاز ۰ timeout شد؛ جزئیات در `reports/PHASE0_REPORT.md` و `reports/log.md` ثبت شده است. پرداخت واقعی به‌صورت پیش‌فرض fail-closed است.
+> **وضعیت صادقانه:** ارائه‌دهندهٔ فعال LLM اکنون **FreeModel** با مدل `glm-5.3-flash` است و کلاینت، انتخاب ارائه‌دهنده از طریق پیکربندی، مدیریت خطاها و تست‌های ساخت درخواست/tool calling با HTTP جعلی آماده و سبز هستند. اما در محیط فعلی `FREEMODEL_API_KEY` خالی بود؛ بنابراین اتصال واقعی به FreeModel و tool calling زنده **هنوز تأیید نشده** است. جریان احراز هویت باسلام (بررسی توکن با `GET /v1/users/me`، precedence متغیرها، گارد نبود توکن و دستور `auth-check`) پیاده‌سازی و با تست‌های محلی تأیید شده است؛ اما اتصال HTTPS به `openapi.basalam.com` در Probe فاز ۰ timeout شد و تست زندهٔ احراز هویت باسلام هنوز اجرا نشده است. جزئیات در `reports/PHASE0_REPORT.md` و `reports/log.md` ثبت شده است. پرداخت واقعی به‌صورت پیش‌فرض fail-closed است.
 
 ## پیش‌نیازها
 
@@ -31,6 +31,25 @@ FREEMODEL_MODEL=glm-5.3-flash
 $env:FREEMODEL_API_KEY = "fm_your_free_tier_key"
 ```
 
+## احراز هویت باسلام
+
+- متغیر اصلی (canonical) `BASALAM_ACCESS_TOKEN` است. `BASALAM_TOKEN` فقط برای سازگاری نگه داشته شده و تنها زمانی استفاده می‌شود که `BASALAM_ACCESS_TOKEN` خالی باشد؛ اگر هر دو تنظیم شوند، `BASALAM_ACCESS_TOKEN` اولویت دارد و در startup دربارهٔ متغیر قدیمی هشدار داده می‌شود. مقدار هیچ‌کدام چاپ نمی‌شود.
+- endpoint تأیید هویت `GET https://openapi.basalam.com/v1/users/me` است؛ کلاینت هدر `Authorization: Bearer <access-token>` و هدر اختیاری مستند `with-out-vendor: true` را می‌فرستد و فقط `id` و `name` را از پاسخ `PrivateUserResponse` می‌خواند. در نبود یا خالی‌بودن توکن، endpointهای مستند `HTTPBearer` پیش از هر درخواست شبکه‌ای با `BasalamException.Kind.CONFIG` متوقف می‌شوند.
+- خطای HTTP `401` به `AUTH` و `403` به `FORBIDDEN` نگاشت می‌شود؛ هیچ‌کدام retry نمی‌شوند و بدنهٔ پاسخ خطا در exception یا خروجی چاپ نمی‌شود.
+- **محدودیت refresh:** سند OpenAPI هیچ endpoint یا schema برای refresh توکن ندارد. بنابراین `BASALAM_REFRESH_TOKEN` بارگذاری می‌شود اما استفاده نمی‌شود، هیچ endpoint حدسی صدا زده نمی‌شود و پس از `401` هیچ retry یا refresh خودکاری انجام نمی‌شود. تا ارائهٔ مستندات رسمی refresh، این رفتار عمدی و fail-closed است.
+- بررسی دستی فقط‌خواندنی (فقط `GET /v1/users/me`؛ توکن و پاسخ خام چاپ نمی‌شوند و در صورت خطا کد خروج غیرصفر می‌دهد):
+
+```powershell
+mvn -q compile exec:java "-Dexec.args=auth-check"
+```
+
+- تست JUnit زنده به‌صورت پیش‌فرض skip می‌شود و فقط با gate صریح اجرا می‌شود؛ به توکن معتبر در `.env`/محیط و دسترسی شبکه نیاز دارد و فقط یک `GET /v1/users/me` می‌فرستد:
+
+```powershell
+$env:RUN_BASALAM_LIVE_TEST = "true"
+mvn -q -Dtest=BasalamLiveAuthTest test
+```
+
 ## اجرا
 
 ### ۱) دموی نمایشی (Mock) — بدون هیچ درخواست نوشتنی به باسلام
@@ -40,13 +59,13 @@ $env:CHECKOUT_MODE = "mock"
 mvn -q compile exec:java
 ```
 
-سپس در مرورگر `http://127.0.0.1:8080` را باز کنید. در حالت mock، نوار دائمی «حالت نمایشی — خرید واقعی انجام نمی‌شود» از همان ابتدا نمایش داده می‌شود و سبد خرید، فاکتور و پرداخت کاملاً شبیه‌سازی می‌شوند. **توجه:** حلقهٔ جست‌وجو به LLM نیاز دارد؛ در حالت mock هم باید `FREEMODEL_API_KEY` در `.env` یا محیط تنظیم باشد (برای جست‌وجوی واقعی، دسترسی به API باسلام و در صورت نیاز `BASALAM_TOKEN`/`BASALAM_ACCESS_TOKEN`).
+سپس در مرورگر `http://127.0.0.1:8080` را باز کنید. در حالت mock، نوار دائمی «حالت نمایشی — خرید واقعی انجام نمی‌شود» از همان ابتدا نمایش داده می‌شود و سبد خرید، فاکتور و پرداخت کاملاً شبیه‌سازی می‌شوند. **توجه:** حلقهٔ جست‌وجو به LLM نیاز دارد؛ در حالت mock هم باید `FREEMODEL_API_KEY` در `.env` یا محیط تنظیم باشد (برای جست‌وجوی واقعی، دسترسی به API باسلام و در صورت نیاز `BASALAM_ACCESS_TOKEN` یا fallback قدیمی `BASALAM_TOKEN`).
 
 ### ۲) حالت واقعی (Manual Checkout) — پیش‌فرض
 
 ```powershell
 # کلید FreeModel را در .env بگذارید، سپس:
-$env:BASALAM_ACCESS_TOKEN = "your-basalam-token"   # یا BASALAM_TOKEN
+$env:BASALAM_ACCESS_TOKEN = "your-basalam-token"   # یا fallback قدیمی BASALAM_TOKEN
 $env:CHECKOUT_MODE = "manual"
 # تا زمانی که فاز ۰ تأیید نشده، پرداخت واقعی را خاموش نگه دارید:
 $env:ENABLE_REAL_PAYMENT = "false"
@@ -89,9 +108,9 @@ mvn -q compile exec:java "-Dexec.args=probe"
 | `FREEMODEL_MODEL` | `glm-5.3-flash` | شناسهٔ دقیق مدل فعال GLM-5.3 Flash |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | خالی | فقط برای `LLM_PROVIDER=openai-compatible` (سازگاری با ارائه‌دهنده‌های دیگر) |
 | `BASALAM_BASE_URL` | `https://openapi.basalam.com` | آدرس پایهٔ API باسلام |
-| `BASALAM_ACCESS_TOKEN` | خالی | توکن دسترسی باسلام (جایگزین جدید `BASALAM_TOKEN`) |
-| `BASALAM_REFRESH_TOKEN` | خالی | توکن refresh باسلام (ذخیره می‌شود؛ جریان refresh هنوز پیاده‌سازی نشده) |
-| `BASALAM_TOKEN` | خالی | نام قدیمی توکن باسلام؛ اگر خالی باشد از `BASALAM_ACCESS_TOKEN` استفاده می‌شود |
+| `BASALAM_ACCESS_TOKEN` | خالی | توکن دسترسی باسلام (متغیر canonical؛ اگر خالی باشد `BASALAM_TOKEN` به‌عنوان fallback قدیمی استفاده می‌شود) |
+| `BASALAM_REFRESH_TOKEN` | خالی | توکن refresh باسلام؛ فقط بارگذاری می‌شود و استفاده نمی‌شود چون endpoint refresh در مستندات نیست |
+| `BASALAM_TOKEN` | خالی | نام قدیمی/منسوخ؛ فقط وقتی `BASALAM_ACCESS_TOKEN` خالی باشد استفاده می‌شود و هشدار deprecated می‌دهد |
 | `CHECKOUT_MODE` | `manual` | `mock` یا `manual` |
 | `ENABLE_REAL_PAYMENT` | `false` | فقط با مقدار `true` اجازهٔ پرداخت واقعی (با سایر تنظیمات) |
 | `MAX_PAYMENT_AMOUNT` | `0` | سقف پرداخت به تومان؛ `0` یعنی پرداخت واقعی ناقص/مسدود |
@@ -180,7 +199,7 @@ mvn -q compile exec:java "-Dexec.args=probe"
 - **زمان‌ها:** مهلت نرم ۴۵ ثانیه و سخت ۹۰ ثانیه؛ زمان انتظار کاربر (سؤال روشن‌کننده) از مهلت کم نمی‌شود. درخواست‌های مستقل موازی اجرا می‌شوند و فقط خواندن‌های امن باسلام با backoff دوباره تلاش می‌شوند.
 - **نشست:** هر درخواست یک نشست با تاریخچهٔ کامل (روشن‌سازی، انتخاب، تأیید) دارد؛ درخواست جدید تاریخچه را پاک می‌کند. فقط فیلدهای مفید و بدون دادهٔ شخصی/بانکی به LLM می‌روند.
 - **پرداخت واقعی:** پیش‌فرض خاموش و fail-closed؛ نیازمند `ENABLE_REAL_PAYMENT=true`، `MAX_PAYMENT_AMOUNT`، `BASALAM_PAY_DRIVER` و `BASALAM_PAYMENT_CALLBACK` است. تأیید به شناسه و مبلغ دقیق فاکتور گره خورده؛ اگر فاکتور یا مبلغ تغییر کند، تأیید مجدد خواسته می‌شود. تلاش پرداخت قبل از فراخوانی در لاگ محلی ثبت می‌شود، هرگز خودکار retry نمی‌شود، پس از timeout/ابهام ابتدا وضعیت خوانده می‌شود، و موفقیت فقط پس از تأیید خواندنی گزارش می‌شود. لینک redirect نمایش داده و سپس بررسی می‌شود.
-- **رازها:** فقط از متغیرهای محیطی یا `.env` محلی خوانده می‌شوند؛ `.env` در `.gitignore` است؛ در `toString` پیکربندی redacted هستند و در پیام‌های خطا/لاگ/درخواست LLM ظاهر نمی‌شوند. اعتبارسنجی startup فقط محلی است و درخواست شبکه‌ای اضافه نمی‌فرستد.
+- **رازها:** فقط از متغیرهای محیطی یا `.env` محلی خوانده می‌شوند؛ `.env` در `.gitignore` است؛ در `toString` پیکربندی redacted هستند و در پیام‌های خطا/لاگ/درخواست LLM/پاسخ `auth-check` ظاهر نمی‌شوند. `BASALAM_REFRESH_TOKEN` فقط بارگذاری می‌شود، هیچ‌گاه ارسال یا چاپ نمی‌شود و پس از `401` هیچ refresh/retry خودکاری وجود ندارد. اعتبارسنجی startup فقط محلی است و درخواست شبکه‌ای اضافه نمی‌فرستد.
 - **XSS/UI:** همهٔ داده‌های API/LLM با `textContent` و ساخت DOM درج می‌شوند؛ URLها فقط `http/https` مجاز هستند؛ هدرهای CSP و `X-Content-Type-Options: nosniff` ارسال می‌شوند.
 
 ## اسکریپت دمو (حالت نمایشی)
@@ -199,7 +218,7 @@ mvn -q compile exec:java "-Dexec.args=probe"
 mvn clean test
 ```
 
-نتیجهٔ آخرین اجرا: **۸۲ تست، ۰ خطا، ۰ شکست، ۱ skip** (BUILD SUCCESS؛ Java 17 / `--release 17`). تست skipشده `FreeModelLiveConnectivityTest` است که فقط با `RUN_FREEMODEL_LIVE_TEST=true` اجرا می‌شود. ۸۱ تست دیگر بدون شبکه و بدون پرداخت واقعی اجرا می‌شوند:
+نتیجهٔ آخرین اجرا: **۹۹ تست، ۰ خطا، ۰ شکست، ۲ skip** (BUILD SUCCESS؛ Java 17 / `--release 17`). دو تست skipشده، تست‌های زندهٔ gated هستند: `FreeModelLiveConnectivityTest` (فقط با `RUN_FREEMODEL_LIVE_TEST=true`) و `BasalamLiveAuthTest` (فقط با `RUN_BASALAM_LIVE_TEST=true`). ۹۷ تست دیگر بدون شبکه و بدون پرداخت واقعی اجرا می‌شوند:
 
 - فیلتر ناموجود/گران/غیرقابل‌فروش/تکراری، سقف ۱۰۰ محصول یکتا، ۲۰ رکورد فشرده، سقف ۵ جزئیات موازی، اعتبارسنجی پیشنهادها
 - بودجه و واحد پول (ریال/تومان/نامشخص)، مهلت‌ها و عدم احتساب انتظار کاربر، سقف دورهای LLM
@@ -207,6 +226,7 @@ mvn clean test
 - عدم پرداخت بدون تأیید معتبر، گره‌خوردن تأیید به شناسه/مبلغ، تأیید مجدد پس از تغییر فاکتور، fail-closed بودن پرداخت واقعی، سقف مبلغ و بودجه، لاگ قبل از فراخوانی، عدم retry خودکار، تأیید فقط با خواندن، عدم پرداخت تکراری هم‌زمان
 - دروازهٔ Manual (تطبیق فاکتور، کیف پول، تأیید پرداخت با سفارش جدید/مبلغ/محصول درست و fail-closed روی خطا)، دروازهٔ Mock (صفر نوشتن)
 - کلاینت HTTP باسلام با سرور محلی (پارس fixtureها، fallback جست‌وجو، retry فقط خواندن امن، عدم retry پرداخت، عدم ارسال توکن در پیام خطا)
+- **احراز هویت باسلام:** اولویت `BASALAM_ACCESS_TOKEN`، fallback قدیمی `BASALAM_TOKEN`، هشدار متغیر قدیمی، نبود/خالی‌بودن توکن بدون درخواست شبکه، هدر `Authorization: Bearer` و `with-out-vendor: true` روی `GET /v1/users/me`، پارس فقط `id`/`name`، نگاشت امن `401`/`403`/HTTP/parse/timeout/network بدون retry، بی‌اثر و redacted بودن `BASALAM_REFRESH_TOKEN`، رد شدن مسیرهای حدسی token/refresh در `AllowList`، و خروجی امن `BasalamAuthCheck`
 - **FreeModel:** انتخاب ارائه‌دهنده از روی `LLM_PROVIDER` و مقادیر پیش‌فرض/محیطی (از جمله `.env`)، آدرس پایه/endpoint `/v1/chat/completions` و مدل دقیق `glm-5.3-flash`، هدر `Authorization: Bearer`، ساخت درخواست با system/user/assistant/tool، پاسخ متنی و JSON ساختاریافته، پارس چند tool call با حفظ `id` و `arguments`، خطاهای 401/402/403/404/429/5xx و timeout بدون افشای کلید و بدون retry/تغییر مدل
 - **تست یکپارچهٔ اختصاصی Tool Calling (`FreeModelToolCallingIntegrationTest`):** چهار دور متوالی با HTTP جعلی، دو tool call موازی، تطبیق `tool_call_id`، حفظ کامل تاریخچهٔ مکالمه، آرگومان‌های JSON و پاسخ نهایی JSON، همراه با ابزارها و `tool_choice` در هر درخواست
 - وب‌سرور محلی (اتصال فقط loopback، صفحهٔ RTL و بنر mock، CSP، جریان کامل mock، عدم تزریق HTML)
@@ -234,15 +254,16 @@ mvn clean test
 - سقف واقعی نرخ/پاسخ API و رفتار خطاها در محیط واقعی دیده نشده است.
 - سه درخواست نمونه به‌صورت زنده (فقط جست‌وجو) و زمان/مصرف توکن آن‌ها هنوز اجرا نشده‌اند، چون کلید FreeModel و دسترسی شبکه/توکن باسلام در این محیط موجود نبود.
 - Gateway API برای سبد/سفارش نوشته نشده است (طبق درخواست، فعلاً نباید نوشته شود).
-- refresh توکن باسلام (`BASALAM_REFRESH_TOKEN`) هنوز پیاده‌سازی نشده است.
+- **refresh توکن باسلام (`BASALAM_REFRESH_TOKEN`) عمداً پیاده‌سازی نشده است:** سند OpenAPI هیچ endpoint، روش ارسال، پاسخ، چرخش (rotation) یا خطای expired را تعریف نمی‌کند؛ توکن refresh فقط بارگذاری می‌شود و هیچ درخواست refresh/retry پس از `401` وجود ندارد.
+- **تست زندهٔ احراز هویت باسلام هنوز اجرا نشده است:** `BasalamLiveAuthTest` فقط با `RUN_BASALAM_LIVE_TEST=true` و توکن معتبر/دسترسی شبکه اجرا می‌شود؛ در اجرای عادی skip است و در این محیط اجرا نشد.
 
 ## ساختار پروژه
 
 ```
 src/main/java/com/basalam/
-  Main.java                 نقطهٔ ورود (وب‌سرور، connectivity یا probe)
+  Main.java                 نقطهٔ ورود (وب‌سرور، connectivity، auth-check یا probe)
   agent/                    ماشین حالت، نشست، حلقهٔ جست‌وجو و ابزارها
-  basalam/                  AllowList و HttpBasalamApi
+  basalam/                  AllowList، HttpBasalamApi و BasalamAuthCheck
   checkout/                 CheckoutGateway، Mock/Manual، PaymentService، لاگ تلاش‌ها
   config/                   AppConfig، DotEnv و PriceUnit
   llm/                      LlmClient، LlmProviders، FreeModelLlmClient،
