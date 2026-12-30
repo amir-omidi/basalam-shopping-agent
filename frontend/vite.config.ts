@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
-    // Development convenience for the future Java HTTP API when VITE_API_BASE_URL=/api.
+    // Forward same-origin /api requests to the local Java HTTP API.
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8080',

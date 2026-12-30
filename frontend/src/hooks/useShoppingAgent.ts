@@ -25,7 +25,6 @@ export function useShoppingAgent() {
 
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
-  const inFlightRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -37,15 +36,15 @@ export function useShoppingAgent() {
   const submit = useCallback(
     async (rawQuery?: string) => {
       const text = rawQuery ?? query;
-      if (text.trim().length === 0 || inFlightRef.current) {
+      if (text.trim().length === 0) {
         return;
       }
 
+      // A new request supersedes any older in-flight request immediately.
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
       const requestId = ++requestIdRef.current;
-      inFlightRef.current = true;
 
       setSubmittedQuery(text);
       setStatus('loading');
@@ -114,7 +113,7 @@ export function useShoppingAgent() {
         });
       } finally {
         if (requestIdRef.current === requestId) {
-          inFlightRef.current = false;
+          abortRef.current = null;
         }
       }
     },
