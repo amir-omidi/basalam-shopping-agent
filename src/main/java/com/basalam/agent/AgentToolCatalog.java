@@ -56,7 +56,7 @@ public final class AgentToolCatalog {
                         ), List.of("question"))));
         add(byName, definitions, RECOMMEND, Kind.CONTROL,
                 new LlmTool(RECOMMEND,
-                        "Present the top 1-%d recommended products to the user, each with a one-line Persian reason citing concrete supporting evidence and any material tradeoff or uncertainty. Only use candidate IDs whose details were fetched and confirmed documented is_saleable=true; never claim facts absent from tool results or invent a numeric score."
+                        "Finalize and present the complete recommendation set (1-%d products) the user should see. Before calling, privately evaluate the whole set: relevance to the request and hard constraints, budget fit, detail-confirmed saleability, meaningful diversity of product type/use/value (not just brand, seller, price, or minor specs, and never a category-count rule), whether other relevant types were explored, evidence quality, and overall usefulness. If the set is weak or essentially similar and another useful search could improve it within the round/deadline limits, search further before finalizing; never pad with unrelated or over-budget products. Relevance comes first: for narrow or explicit same-product-type requests, similar products are allowed when their specs/use/value differ or alternatives are unavailable, and the reasons should state the limitation concisely. Each reason must be one-line Persian citing concrete supporting evidence, the product's distinct role or meaningful difference in the set, and any material tradeoff or uncertainty. Only use candidate IDs whose details were fetched and confirmed documented is_saleable=true; never claim facts absent from tool results or invent a numeric score. Keep this set self-evaluation internal and do not output chain-of-thought."
                                 .formatted(config.maxRecommendations),
                         recommendSchema(config.maxRecommendations)));
         this.specs = Collections.unmodifiableMap(byName);
@@ -97,7 +97,7 @@ public final class AgentToolCatalog {
         recItem.put("type", "object");
         recItem.put("properties", Map.of(
                 "product_id", Map.of("type", "integer", "minimum", 1),
-                "reason", Map.of("type", "string", "description", "One-line reason in Persian",
+                "reason", Map.of("type", "string", "description", "One-line Persian reason stating concrete evidence, this product's distinct role or meaningful difference in the set, and any material tradeoff or limitation",
                         "minLength", 1, "maxLength", 300)
         ));
         recItem.put("required", List.of("product_id", "reason"));

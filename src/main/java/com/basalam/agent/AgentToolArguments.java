@@ -58,6 +58,7 @@ public final class AgentToolArguments {
     private static ObjectNode parseObject(String json) {
         String text = json == null || json.isBlank() ? "{}" : json;
         try (JsonParser parser = Json.MAPPER.getFactory().createParser(text)) {
+            parser.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
             JsonNode node = Json.MAPPER.readTree(parser);
             if (node == null || !node.isObject() || parser.nextToken() != null) {
                 throw new IllegalArgumentException("Invalid JSON arguments; expected an object.");
