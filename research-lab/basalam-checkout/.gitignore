@@ -1,0 +1,11 @@
+# Never commit local credentials for this disposable lab.
+.env
+
+# Runtime-only scratch/dependencies.
+node_modules/
+*.log
+scratch/
+
+# Live-run outputs are ignored so a future authorized test cannot accidentally
+# commit sensitive session-derived records. Mock results are safe to inspect.
+results/live-*.json

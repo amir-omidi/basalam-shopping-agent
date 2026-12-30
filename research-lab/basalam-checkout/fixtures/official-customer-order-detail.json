@@ -1,0 +1,21 @@
+{
+  "_fixtureNote": "Synthetic mock detail fixture following OrderResponse required fields; parcels are synthetic.",
+  "id": 8001,
+  "hash_id": "mock-order-hash",
+  "amount_drivers": [],
+  "amount": 250000,
+  "has_credit": false,
+  "bnpl_amount": 0,
+  "installment_amount": 0,
+  "coupon": null,
+  "coupons": null,
+  "coupon_discount": 0,
+  "credit_amount": 0,
+  "paid_at": "2026-01-01T00:00:00Z",
+  "created_at": "2026-01-01T00:00:00Z",
+  "customer": { "id": 123 },
+  "parcels": [],
+  "service_fee": null,
+  "pro_subscription_id": null,
+  "pro_subscription_amount": null
+}

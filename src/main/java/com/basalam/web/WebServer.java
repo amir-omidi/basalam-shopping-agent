@@ -4,6 +4,7 @@ import com.basalam.agent.AgentSession;
 import com.basalam.agent.AgentState;
 import com.basalam.agent.ShoppingAgent;
 import com.basalam.config.AppConfig;
+import com.basalam.internalcheckout.http.InternalCheckoutHttpHandler;
 import com.basalam.util.ErrorSanitizer;
 import com.basalam.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -37,10 +38,13 @@ public class WebServer {
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Map<String, AgentSession> sessions = new ConcurrentHashMap<>();
     private final String indexHtml;
+    // Isolated internal-checkout module integration point (one prefix delegation).
+    private final InternalCheckoutHttpHandler internalCheckout;
 
     public WebServer(ShoppingAgent agent, AppConfig config) {
         this.agent = agent;
         this.config = config;
+        this.internalCheckout = new InternalCheckoutHttpHandler(config);
         String html = loadIndexHtml();
         if (config.mockMode()) {
             // The demo banner must be visible from the very first paint, not only after the first state poll.
@@ -80,6 +84,10 @@ public class WebServer {
         try {
             String method = exchange.getRequestMethod();
             String path = exchange.getRequestURI().getPath();
+            if (internalCheckout.matches(path)) {
+                internalCheckout.handle(exchange, method, path);
+                return;
+            }
             if ("GET".equals(method) && ("/".equals(path) || "/index.html".equals(path))) {
                 sendBytes(exchange, 200, "text/html; charset=utf-8", indexHtml.getBytes(StandardCharsets.UTF_8));
                 return;

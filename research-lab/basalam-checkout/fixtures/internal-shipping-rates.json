@@ -1,0 +1,19 @@
+{
+  "_fixtureNote": "Synthetic mock fixture. Selection payload shape is caller-defined in source wrapper, so this is illustrative only.",
+  "rates": [
+    {
+      "id": 801,
+      "title": "Mock Post",
+      "price": 10000,
+      "deliveryMethod": "post",
+      "selected": true
+    },
+    {
+      "id": 802,
+      "title": "Mock Express",
+      "price": 25000,
+      "deliveryMethod": "express",
+      "selected": false
+    }
+  ]
+}

@@ -5,14 +5,12 @@ import ProductCard from './ProductCard';
 type ProductGridProps = {
   products: RecommendedProduct[];
   query: string;
-  purchaseNotices: Record<string, string>;
   onPurchase: (product: RecommendedProduct) => void;
 };
 
 export default function ProductGrid({
   products,
   query,
-  purchaseNotices,
   onPurchase,
 }: ProductGridProps) {
   if (products.length === 0) {
@@ -65,7 +63,6 @@ export default function ProductGrid({
             key={product.id}
             product={product}
             index={index}
-            purchaseMessage={purchaseNotices[product.id] ?? null}
             onPurchase={onPurchase}
           />
         ))}

@@ -1,0 +1,55 @@
+{
+  "_fixtureNote": "Synthetic mock fixture for POST /web/v1/order/factors and /factors/items flow.",
+  "id": 9001,
+  "userId": 123,
+  "vendorId": 3001,
+  "status": { "code": 7, "title": "UNPAID" },
+  "costs": {
+    "products": { "base": 240000, "discount": 0, "grand": 240000 },
+    "delivery": { "base": 10000, "discount": 0, "grand": 10000 },
+    "total": { "base": 250000, "discount": 0, "credit": 0, "grand": 250000 }
+  },
+  "items": [
+    {
+      "id": 601,
+      "product_id": 10001,
+      "variation_id": 20001,
+      "quantity": 1,
+      "title": "Mock factor product"
+    }
+  ],
+  "order": {
+    "id": 9002,
+    "payableAmount": 250000,
+    "totalPrice": 250000,
+    "credit": 300000,
+    "optionCode": null,
+    "serviceFee": { "applied": false, "amount": 0 },
+    "costs": {
+      "products": { "base": 240000, "discount": 0, "grand": 240000 },
+      "delivery": { "base": 10000, "discount": 0, "grand": 10000 },
+      "total": { "base": 250000, "discount": 0, "credit": 0, "grand": 250000 }
+    },
+    "items": [
+      {
+        "id": 601,
+        "productId": 10001,
+        "variationId": 20001,
+        "quantity": 1,
+        "title": "Mock factor product"
+      }
+    ],
+    "payDrivers": {},
+    "address": {
+      "id": 401,
+      "name": "Mock Recipient",
+      "mobile": "09xxxxxxxxx",
+      "province": "Mock Province",
+      "city": "Mock City",
+      "address": "Mock address"
+    },
+    "vendors": [
+      { "id": 3001, "owner": { "hashId": "mock-vendor-owner-hash" } }
+    ]
+  }
+}

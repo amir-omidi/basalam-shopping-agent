@@ -1,0 +1,2286 @@
+{
+  "lab": "basalam-checkout-research",
+  "mode": "mock",
+  "generatedAt": "2026-12-30T20:14:22.017Z",
+  "nodeVersion": "v22.15.1",
+  "disclaimer": "All network exchanges in this file went to the local 127.0.0.1 mock server. No live Basalam API call was made.",
+  "classifications": {
+    "basket": {
+      "endpointContract": "VERIFIED_WITH_MOCK",
+      "productionLiveBehavior": "NOT_VERIFIED",
+      "notes": "Source-observed in module 42530 (bundle 86432) and exercised only against the local mock server."
+    },
+    "checkout": {
+      "endpointContracts": "VERIFIED_WITH_MOCK",
+      "endToEndFactorToPayableInvoice": "NOT_VERIFIED",
+      "customerOrderCreation": "NOT_VERIFIED"
+    },
+    "payment": {
+      "internalEndpoint": "SOURCE_OBSERVED_BUT_UNDOCUMENTED",
+      "walletPayload": "SOURCE_OBSERVED_BUT_UNDOCUMENTED",
+      "mockEvidence": "MOCK_TESTED_ONLY",
+      "livePayment": "NOT_VERIFIED",
+      "officialWalletDriver": "UNVERIFIED",
+      "spendCredit": "UNVERIFIED"
+    },
+    "overall": "PARTIALLY FEASIBLE"
+  },
+  "operations": [
+    {
+      "operation": "basket.read",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "id": 7001,
+        "itemCount": 1,
+        "payableAmount": 250000,
+        "deliveryMethod": "post",
+        "optionCode": null,
+        "totalGrand": 250000,
+        "credit": 300000,
+        "serviceFee": {
+          "applied": false,
+          "amount": 0
+        },
+        "errors": [],
+        "itemIds": [
+          501
+        ],
+        "items": [
+          {
+            "id": 501,
+            "productId": 10001,
+            "variationId": 20001,
+            "quantity": 1,
+            "isAvailable": true,
+            "stock": 5
+          }
+        ]
+      }
+    },
+    {
+      "operation": "official.basket.read",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "comparison": {
+          "internalId": 7001,
+          "officialId": 7001,
+          "sameId": true,
+          "internalItemCount": 1,
+          "officialItemCount": 1,
+          "internalTotalGrand": 250000,
+          "officialTotalGrand": 250000,
+          "sameTotalGrand": true,
+          "internalHasPayableAmount": true,
+          "officialHasPayableAmount": false,
+          "casingDifference": {
+            "internalKeysObserved": [
+              "itemCount",
+              "deliveryMethod",
+              "payableAmount",
+              "optionCode",
+              "serviceFee"
+            ],
+            "officialSdkKeysObserved": [
+              "item_count",
+              "delivery_method",
+              "option_code",
+              "costs",
+              "address"
+            ],
+            "note": "Internal axios response interceptor camelizes keys; official SDK exposes snake_case models."
+          },
+          "differences": [
+            "Internal basket exposes payableAmount directly; official BasketResponse model does not declare it.",
+            "Both expose an item count (internal itemCount, official item_count) but the summary field names differ."
+          ]
+        }
+      }
+    },
+    {
+      "operation": "basket.address.read",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "addressIds": [
+          401
+        ]
+      }
+    },
+    {
+      "operation": "basket.shippingRates.read",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "rateIds": [
+          801,
+          802
+        ]
+      }
+    },
+    {
+      "operation": "basket.shippingRates.select",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "accepted": true,
+        "selection": {
+          "rateId": 801,
+          "deliveryMethod": "post"
+        }
+      }
+    },
+    {
+      "operation": "basket.address.select",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "accepted": true,
+        "addressId": 401
+      }
+    },
+    {
+      "operation": "basket.deliveryMethod.select",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "accepted": true,
+        "deliveryMethod": "post"
+      }
+    },
+    {
+      "operation": "basket.add",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "addedItemId": 502,
+        "requestBody": {
+          "productId": 10001,
+          "quantity": 2,
+          "variationId": 20001
+        },
+        "query": {
+          "light": "false"
+        }
+      }
+    },
+    {
+      "operation": "basket.read.afterMockAdd",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "id": 7001,
+        "itemCount": 2,
+        "payableAmount": 250000,
+        "deliveryMethod": "post",
+        "optionCode": null,
+        "totalGrand": 250000,
+        "credit": 300000,
+        "serviceFee": {
+          "applied": false,
+          "amount": 0
+        },
+        "errors": [],
+        "itemIds": [
+          501,
+          502
+        ],
+        "items": [
+          {
+            "id": 501,
+            "productId": 10001,
+            "variationId": 20001,
+            "quantity": 1,
+            "isAvailable": true,
+            "stock": 5
+          },
+          {
+            "id": 502,
+            "productId": 10001,
+            "variationId": 20001,
+            "quantity": 2,
+            "isAvailable": true,
+            "stock": 5
+          }
+        ]
+      }
+    },
+    {
+      "operation": "basket.item.delete",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "id": 502,
+        "deleted": true
+      }
+    },
+    {
+      "operation": "factor.create",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "factorId": 9001,
+        "requestBody": {
+          "userId": 123,
+          "vendorId": 3001
+        }
+      }
+    },
+    {
+      "operation": "factor.items.add",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "requestBody": {
+          "factorId": 9001,
+          "type": "default",
+          "items": [
+            {
+              "quantity": 1,
+              "product_id": 10001,
+              "variation_id": 20001
+            }
+          ]
+        },
+        "factor": {
+          "id": 9001,
+          "userId": 123,
+          "vendorId": 3001,
+          "statusCode": 7,
+          "statusName": "UNPAID",
+          "orderId": 9002,
+          "totals": {
+            "productsBase": 240000,
+            "productsDiscount": 0,
+            "productsGrand": 240000,
+            "deliveryBase": 10000,
+            "deliveryDiscount": 0,
+            "deliveryGrand": 10000,
+            "totalBase": 250000,
+            "totalDiscount": 0,
+            "totalCredit": 0,
+            "totalGrand": 250000,
+            "payableAmount": 250000,
+            "serviceFeeApplied": false,
+            "serviceFeeAmount": 0,
+            "optionCode": null
+          },
+          "vendorOwnerHashId": "mock-vendor-owner-hash"
+        }
+      }
+    },
+    {
+      "operation": "factor.get",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "id": 9001,
+        "userId": 123,
+        "vendorId": 3001,
+        "statusCode": 7,
+        "statusName": "UNPAID",
+        "orderId": 9002,
+        "totals": {
+          "productsBase": 240000,
+          "productsDiscount": 0,
+          "productsGrand": 240000,
+          "deliveryBase": 10000,
+          "deliveryDiscount": 0,
+          "deliveryGrand": 10000,
+          "totalBase": 250000,
+          "totalDiscount": 0,
+          "totalCredit": 0,
+          "totalGrand": 250000,
+          "payableAmount": 250000,
+          "serviceFeeApplied": false,
+          "serviceFeeAmount": 0,
+          "optionCode": null
+        },
+        "vendorOwnerHashId": "mock-vendor-owner-hash"
+      }
+    },
+    {
+      "operation": "invoice.payable.read",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "ids": [
+          7002
+        ]
+      }
+    },
+    {
+      "operation": "invoice.unpaid.read",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "ids": [
+          7002
+        ]
+      }
+    },
+    {
+      "operation": "invoice.get",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "id": 7002,
+        "statusCode": 7,
+        "statusName": "UNPAID",
+        "totals": {
+          "productsBase": 240000,
+          "productsDiscount": 0,
+          "productsGrand": 240000,
+          "deliveryBase": 10000,
+          "deliveryDiscount": 0,
+          "deliveryGrand": 10000,
+          "totalBase": 250000,
+          "totalDiscount": 0,
+          "totalCredit": 0,
+          "totalGrand": 250000,
+          "payableAmount": 250000,
+          "serviceFeeApplied": false,
+          "serviceFeeAmount": 0,
+          "optionCode": null
+        },
+        "itemIds": [
+          501
+        ],
+        "vendorOwnerHashId": "mock-vendor-owner-hash"
+      }
+    },
+    {
+      "operation": "invoice.paymentDrivers.read",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "main": [
+          {
+            "id": 2,
+            "paymentType": "wallet",
+            "name": "wallet"
+          },
+          {
+            "id": 1,
+            "paymentType": "cash",
+            "name": "cash"
+          },
+          {
+            "id": 8,
+            "paymentType": "vendor_balance",
+            "name": "vendor_balance"
+          }
+        ],
+        "more": [
+          {
+            "id": 7,
+            "paymentType": "payLines",
+            "name": "payLines"
+          }
+        ]
+      }
+    },
+    {
+      "operation": "invoice.payment.internal",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "walletAmount": 250000,
+        "callback": {
+          "origin": "https://basalam.com",
+          "pathname": "/cart/payment/result",
+          "query": {
+            "userId": "123"
+          }
+        },
+        "sentBody": {
+          "payDrivers": {
+            "wallet": {
+              "amount": 250000
+            }
+          },
+          "callback": "https://basalam.com/cart/payment/result?userId=123"
+        },
+        "returnedUrl": "https://mock.invalid/cart/payment/result?success=true&invoiceId=7002"
+      }
+    },
+    {
+      "operation": "payment.builder.walletPartialMock",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "payableAmount": 250000,
+        "walletAmount": 100000,
+        "body": {
+          "payDrivers": {
+            "onlinePayment": {
+              "amount": 150000
+            },
+            "wallet": {
+              "amount": 100000
+            }
+          },
+          "invoiceId": 7002,
+          "service_fee": {
+            "applied": true,
+            "amount": 5000
+          },
+          "callback": "https://basalam.com/cart/payment/result?userId=123"
+        }
+      }
+    },
+    {
+      "operation": "factor.payment.internal",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "factorId": 9001,
+        "sentBody": {
+          "payDrivers": {
+            "wallet": {
+              "amount": 250000
+            }
+          },
+          "invoiceId": 9002,
+          "callback": "https://basalam.com/account/chats/factor/payment/result?userId=123&identifier=mock-vendor-owner-hash"
+        },
+        "returnedUrl": "https://mock.invalid/account/chats/factor/payment/result?success=true&invoiceId=9002"
+      }
+    },
+    {
+      "operation": "official.basket.read.example",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "id": 7001,
+        "itemCount": 1
+      }
+    },
+    {
+      "operation": "official.invoice.payable.read",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "ids": [
+          7002
+        ]
+      }
+    },
+    {
+      "operation": "official.invoice.unpaid.read",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "ids": [
+          7002
+        ]
+      }
+    },
+    {
+      "operation": "official.invoice.payment.schemaMock",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "note": "Synthetic pay_drivers key mock_driver only; no claim about the official wallet driver key.",
+        "requestBody": {
+          "pay_drivers": {
+            "mock_driver": {
+              "amount": 250000,
+              "option_code": "mock"
+            }
+          },
+          "callback": "https://mock.invalid/payment/callback",
+          "option_code": "mock"
+        },
+        "response": {
+          "url": "https://mock.invalid/official/payment/callback?payment_id=999"
+        }
+      }
+    },
+    {
+      "operation": "official.wallet.balance",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "requestBody": {
+          "filters": [
+            {
+              "cash": true,
+              "settleable": true,
+              "vendor": false,
+              "customer": true,
+              "gold": false,
+              "salam_tamin": false
+            }
+          ]
+        },
+        "balances": [
+          300000,
+          50000
+        ],
+        "note": "Unit/order meanings of the array<int> are UNVERIFIED."
+      }
+    },
+    {
+      "operation": "official.wallet.spendCredit",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "note": "ILLUSTRATIVE SDK-doc example values used only for mock schema testing; reason_id=1 is NOT claimed to be a marketplace reason.",
+        "requestBody": {
+          "reference_id": 456,
+          "amount": 10000,
+          "description": "Payment for order #456",
+          "reason_id": 1,
+          "types": [
+            1,
+            2
+          ],
+          "settleable": true,
+          "references": {
+            "order_id": 456,
+            "payment_method": 1
+          },
+          "first_spent_from_cash": false
+        },
+        "responseSummary": {
+          "id": 424242,
+          "amount": 10000,
+          "reference_id": 456
+        }
+      }
+    },
+    {
+      "operation": "official.customerOrders.read",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "listCount": 1,
+        "firstSummary": {
+          "id": 8001,
+          "paidAt": "2026-01-01T00:00:00Z",
+          "hasPaidAt": true,
+          "amount": 250000,
+          "hasAmount": true,
+          "parcelCount": 0,
+          "paidAtFieldCanIndicateFinalized": true
+        },
+        "detail": {
+          "id": 8001,
+          "paidAt": "2026-01-01T00:00:00Z",
+          "hasPaidAt": true,
+          "amount": 250000,
+          "hasAmount": true,
+          "parcelCount": 0,
+          "paidAtFieldCanIndicateFinalized": true
+        }
+      }
+    },
+    {
+      "operation": "official.payMethods.read",
+      "evidence": "MOCK TEST RESULT",
+      "summary": {
+        "methodCount": 1
+      }
+    }
+  ],
+  "documentedContractsAndGaps": {
+    "basketServerBehavior": {
+      "duplicateItems": "Source wrappers do not document whether the server merges duplicate product/variation rows. The local mock appends; production behavior is UNVERIFIED.",
+      "variations": "Add-item body carries variationId (default null). Frontend varies/warns based on product variation UI, but server selection rules are UNVERIFIED.",
+      "inventory": "Frontend UI checks stock / canAddToCart before showing add action (SOURCE OBSERVATION). Server-side stock rejection response is UNVERIFIED.",
+      "unavailable": "Inactive items have a separate source-observed host/path set on order-stage-1.basalam.com (/basket/inactive-items). Exact activation response/behavior is UNVERIFIED.",
+      "quantity": "Source wrapper defaults quantity to 1 and forwards it; allowed max/step and server clamping are UNVERIFIED.",
+      "authSession": "Basket item id comes from basket response items[].id; account/session identity is implicit in the authenticated request, not in the add-item body."
+    },
+    "checkoutDistinctions": {
+      "factor": "Internal vendor/chat object created with POST /web/v1/order/factors {userId, vendorId}; gets items via POST /web/v1/order/factors/items. Bundle 18346 then posts a chat message {messageType:\"factor\", content:{entityId: factorId}}.",
+      "invoice": "Internal invoice endpoints address an invoice id: GET /invoice/payable, /invoice/unpaid, /invoice/{id}, /invoice/{id}/payment-drivers, POST /invoice/{id}/payment, DELETE /invoice/{id}.",
+      "payableInvoice": "GET /web/v1/order/invoice/payable returns invoice-like records; exact server transition from a basket/factor into this list is NOT observed in the downloaded bundles.",
+      "customerOrder": "Official GET /v1/customer-orders and /v1/customer-orders/{order_id} expose customer orders with amount and paid_at. The exact internal event that creates one is not observed in the downloaded bundles."
+    },
+    "unverifiedTransitions": [
+      "No downloaded-bundle call was found that converts the active basket (GET /web/v1/order/basket) into a payable invoice id.",
+      "No downloaded-bundle call was found that converts a factor created by POST /web/v1/order/factors into a payable invoice id.",
+      "Relationships between basket item id, factor id, factor.order.id, invoice id, and customer order id are not proven by source or fixtures.",
+      "Creating a factor is NOT proven to create a payable invoice; it is a distinct source-observed endpoint/entity.",
+      "Creating/marking an invoice payable and creating a customer order are NOT proven and must not be inferred from the existence of list endpoints."
+    ],
+    "officialPayment": {
+      "endpoint": "POST /v1/invoices/{invoice_id}/payments",
+      "requestRequired": [
+        "pay_drivers",
+        "callback"
+      ],
+      "payDriversShape": "map<string, { amount: integer >= 0, option_code?: string[2..50] }>",
+      "optionalTopLevel": [
+        "option_code",
+        "national_id",
+        "pay_for_pro_subscription"
+      ],
+      "response200Schema": "{} (empty schema; body shape not documented)",
+      "walletDriverKey": "UNVERIFIED - public schema does not enumerate driver keys",
+      "internalVsOfficial": "Internal frontend uses camelCase keys (payDrivers, optionCode, onlinePayment, payLines) and top-level invoiceId/service_fee; official schema uses pay_drivers, option_code, callback and does not declare wallet/service_fee fields."
+    },
+    "spendCredit": {
+      "endpoint": "POST /v1/users/{user_id}/expenses",
+      "openApiBodySchema": "wallet_402c5a_Body_spend_credit_v2_user__user_id__spend_post",
+      "openApiPathNote": "OpenAPI path is /v1/users/{user_id}/expenses while the body schema title references spend_credit_v2_user__user_id__spend_post; SDK create_expense posts to /expenses.",
+      "required": [
+        "reference_id (int > 0)",
+        "amount (int > 0)",
+        "description (string)"
+      ],
+      "optional": [
+        "reason_id (int | null): consumption reason ID that must already be defined by the client",
+        "types (int[] | null): no public enum/meaning documented",
+        "settleable (bool | null): no public semantic definition beyond balance filter field name",
+        "references (object<string,int> | null): no public key registry documented",
+        "first_spent_from_cash (bool | null, default false): present in OpenAPI schema, not in older SDK model example"
+      ],
+      "referenceExampleFromSdk": "SDK example uses references {\"order_id\": 456, \"payment_method\": 1} and reason_id=1 only as illustrative values; the docs do not define marketplace reason IDs or allowed reference keys/enums.",
+      "access": "Docs: requires customer.wallet.write permission; local OpenAPI marks HTTPBearer. Wallet SDK docs show ClientCredentials configuration.",
+      "safety": "No real account call was made. No marketplace reason_id, types enum, or references.payment_method mapping is invented or confirmed."
+    },
+    "orderVerification": {
+      "listEndpoint": "GET /v1/customer-orders -> OrdersResponse { data: OrderSummaryResponse[], next_cursor?, previous_cursor? }",
+      "detailEndpoint": "GET /v1/customer-orders/{order_id} -> OrderResponse",
+      "documentedFields": [
+        "amount",
+        "paid_at",
+        "created_at",
+        "customer",
+        "parcels",
+        "amount_drivers",
+        "coupon_discount",
+        "credit_amount"
+      ],
+      "permissions": "Docs state customer.order.read scope is required for a customer; admin access for all orders.",
+      "gap": "No live authenticated GET was performed. Exact link between an internal invoice/factor id and customer order id is UNVERIFIED."
+    }
+  },
+  "redactionCheck": {
+    "syntheticAuthLeaked": false,
+    "syntheticSessionValueLeaked": false
+  },
+  "exchangeCount": 28,
+  "exchanges": [
+    {
+      "timestamp": "2026-12-30T20:14:21.895Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/basket?refresh=true&source_page=basket",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "856",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture. No real user, address, product, or order data.",
+        "id": 7001,
+        "itemCount": 1,
+        "showRecipientMobile": false,
+        "deliveryMethod": "post",
+        "payableAmount": 250000,
+        "totalPrice": 250000,
+        "credit": 300000,
+        "optionCode": null,
+        "serviceFee": {
+          "applied": false,
+          "amount": 0
+        },
+        "costs": {
+          "products": {
+            "base": 240000,
+            "discount": 0,
+            "grand": 240000
+          },
+          "delivery": {
+            "base": 10000,
+            "discount": 0,
+            "grand": 10000
+          },
+          "total": {
+            "base": 250000,
+            "discount": 0,
+            "credit": 0,
+            "grand": 250000
+          }
+        },
+        "items": [
+          {
+            "id": 501,
+            "productId": 10001,
+            "variationId": 20001,
+            "quantity": 1,
+            "title": "Mock product (not a real listing)",
+            "vendorId": 3001,
+            "price": 240000,
+            "totalPrice": 240000,
+            "isAvailable": true,
+            "stock": 5
+          }
+        ],
+        "payDrivers": {
+          "vendorBalance": {
+            "amount": 0
+          }
+        },
+        "address": {
+          "id": 401,
+          "name": "Mock Recipient",
+          "mobile": "09xxxxxxxxx",
+          "province": "Mock Province",
+          "city": "Mock City",
+          "address": "Mock address"
+        },
+        "errors": []
+      },
+      "durationMs": 40
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.904Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "officialGateway",
+      "url": "http://127.0.0.1:38195/v1/baskets?refresh=false",
+      "requestHeaders": {
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "661",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture following the official SDK BasketResponse field names (snake_case).",
+        "id": 7001,
+        "item_count": 1,
+        "show_recipient_mobile": false,
+        "delivery_method": "post",
+        "costs": {
+          "products": {
+            "base": 240000,
+            "discount": 0,
+            "grand": 240000
+          },
+          "delivery": {
+            "base": 10000,
+            "discount": 0,
+            "grand": 10000
+          },
+          "total": {
+            "base": 250000,
+            "discount": 0,
+            "credit": 0,
+            "grand": 250000
+          }
+        },
+        "errors": [],
+        "error_count": 0,
+        "coupon": null,
+        "option_code": null,
+        "address": {
+          "id": 401,
+          "name": "Mock Recipient",
+          "mobile": "09xxxxxxxxx",
+          "province": "Mock Province",
+          "city": "Mock City",
+          "address": "Mock address"
+        },
+        "vendors": [
+          {
+            "id": 3001,
+            "title": "Mock Vendor",
+            "owner": {
+              "hash_id": "mock-vendor-owner-hash"
+            }
+          }
+        ]
+      },
+      "durationMs": 7
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.912Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/address",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "139",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "data": [
+          {
+            "id": 401,
+            "name": "Mock Recipient",
+            "mobile": "09xxxxxxxxx",
+            "province": "Mock Province",
+            "city": "Mock City",
+            "address": "Mock address"
+          }
+        ]
+      },
+      "durationMs": 7
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.921Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/basket/shipping-rates",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "320",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture. Selection payload shape is caller-defined in source wrapper, so this is illustrative only.",
+        "rates": [
+          {
+            "id": 801,
+            "title": "Mock Post",
+            "price": 10000,
+            "deliveryMethod": "post",
+            "selected": true
+          },
+          {
+            "id": 802,
+            "title": "Mock Express",
+            "price": 25000,
+            "deliveryMethod": "express",
+            "selected": false
+          }
+        ]
+      },
+      "durationMs": 7
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.934Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "PUT",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/basket/shipping-rates",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]",
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "rateId": 801,
+        "deliveryMethod": "post"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "68",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "accepted": true,
+        "selection": {
+          "rateId": 801,
+          "deliveryMethod": "post"
+        }
+      },
+      "durationMs": 13
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.940Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "PUT",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/basket/address",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]",
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "addressId": 401
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "33",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "accepted": true,
+        "addressId": 401
+      },
+      "durationMs": 6
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.944Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "PUT",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/basket/delivery-method",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]",
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "deliveryMethod": "post"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "41",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "accepted": true,
+        "deliveryMethod": "post"
+      },
+      "durationMs": 4
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.947Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "POST",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/basket/item?light=false",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]",
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "productId": 10001,
+        "quantity": 2,
+        "variationId": 20001
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "154",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "id": 502,
+        "productId": 10001,
+        "variationId": 20001,
+        "quantity": 2,
+        "title": "Mock added product",
+        "price": 100000,
+        "totalPrice": 200000,
+        "isAvailable": true,
+        "stock": 5
+      },
+      "durationMs": 3
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.952Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/basket",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "1011",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture. No real user, address, product, or order data.",
+        "id": 7001,
+        "itemCount": 2,
+        "showRecipientMobile": false,
+        "deliveryMethod": "post",
+        "payableAmount": 250000,
+        "totalPrice": 250000,
+        "credit": 300000,
+        "optionCode": null,
+        "serviceFee": {
+          "applied": false,
+          "amount": 0
+        },
+        "costs": {
+          "products": {
+            "base": 240000,
+            "discount": 0,
+            "grand": 240000
+          },
+          "delivery": {
+            "base": 10000,
+            "discount": 0,
+            "grand": 10000
+          },
+          "total": {
+            "base": 250000,
+            "discount": 0,
+            "credit": 0,
+            "grand": 250000
+          }
+        },
+        "items": [
+          {
+            "id": 501,
+            "productId": 10001,
+            "variationId": 20001,
+            "quantity": 1,
+            "title": "Mock product (not a real listing)",
+            "vendorId": 3001,
+            "price": 240000,
+            "totalPrice": 240000,
+            "isAvailable": true,
+            "stock": 5
+          },
+          {
+            "id": 502,
+            "productId": 10001,
+            "variationId": 20001,
+            "quantity": 2,
+            "title": "Mock added product",
+            "price": 100000,
+            "totalPrice": 200000,
+            "isAvailable": true,
+            "stock": 5
+          }
+        ],
+        "payDrivers": {
+          "vendorBalance": {
+            "amount": 0
+          }
+        },
+        "address": {
+          "id": 401,
+          "name": "Mock Recipient",
+          "mobile": "09xxxxxxxxx",
+          "province": "Mock Province",
+          "city": "Mock City",
+          "address": "Mock address"
+        },
+        "errors": []
+      },
+      "durationMs": 4
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.955Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "DELETE",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/basket/item/502",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "25",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "id": 502,
+        "deleted": true
+      },
+      "durationMs": 3
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.959Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "POST",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/factors",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]",
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "userId": 123,
+        "vendorId": 3001
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "40",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "id": 9001,
+        "userId": 123,
+        "vendorId": 3001
+      },
+      "durationMs": 3
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.962Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "POST",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/factors/items",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]",
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "factorId": 9001,
+        "type": "default",
+        "items": [
+          {
+            "quantity": 1,
+            "product_id": 10001,
+            "variation_id": 20001
+          }
+        ]
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "1103",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture for POST /web/v1/order/factors and /factors/items flow.",
+        "id": 9001,
+        "userId": 123,
+        "vendorId": 3001,
+        "status": {
+          "code": 7,
+          "title": "UNPAID"
+        },
+        "costs": {
+          "products": {
+            "base": 240000,
+            "discount": 0,
+            "grand": 240000
+          },
+          "delivery": {
+            "base": 10000,
+            "discount": 0,
+            "grand": 10000
+          },
+          "total": {
+            "base": 250000,
+            "discount": 0,
+            "credit": 0,
+            "grand": 250000
+          }
+        },
+        "items": [
+          {
+            "id": 601,
+            "product_id": 10001,
+            "variation_id": 20001,
+            "quantity": 1,
+            "title": "Mock factor product"
+          }
+        ],
+        "order": {
+          "id": 9002,
+          "payableAmount": 250000,
+          "totalPrice": 250000,
+          "credit": 300000,
+          "optionCode": null,
+          "serviceFee": {
+            "applied": false,
+            "amount": 0
+          },
+          "costs": {
+            "products": {
+              "base": 240000,
+              "discount": 0,
+              "grand": 240000
+            },
+            "delivery": {
+              "base": 10000,
+              "discount": 0,
+              "grand": 10000
+            },
+            "total": {
+              "base": 250000,
+              "discount": 0,
+              "credit": 0,
+              "grand": 250000
+            }
+          },
+          "items": [
+            {
+              "id": 601,
+              "productId": 10001,
+              "variationId": 20001,
+              "quantity": 1,
+              "title": "Mock factor product"
+            }
+          ],
+          "payDrivers": {},
+          "address": {
+            "id": 401,
+            "name": "Mock Recipient",
+            "mobile": "09xxxxxxxxx",
+            "province": "Mock Province",
+            "city": "Mock City",
+            "address": "Mock address"
+          },
+          "vendors": [
+            {
+              "id": 3001,
+              "owner": {
+                "hashId": "mock-vendor-owner-hash"
+              }
+            }
+          ]
+        }
+      },
+      "durationMs": 2
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.967Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/factors/9001",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "1103",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture for POST /web/v1/order/factors and /factors/items flow.",
+        "id": 9001,
+        "userId": 123,
+        "vendorId": 3001,
+        "status": {
+          "code": 7,
+          "title": "UNPAID"
+        },
+        "costs": {
+          "products": {
+            "base": 240000,
+            "discount": 0,
+            "grand": 240000
+          },
+          "delivery": {
+            "base": 10000,
+            "discount": 0,
+            "grand": 10000
+          },
+          "total": {
+            "base": 250000,
+            "discount": 0,
+            "credit": 0,
+            "grand": 250000
+          }
+        },
+        "items": [
+          {
+            "id": 601,
+            "product_id": 10001,
+            "variation_id": 20001,
+            "quantity": 1,
+            "title": "Mock factor product"
+          }
+        ],
+        "order": {
+          "id": 9002,
+          "payableAmount": 250000,
+          "totalPrice": 250000,
+          "credit": 300000,
+          "optionCode": null,
+          "serviceFee": {
+            "applied": false,
+            "amount": 0
+          },
+          "costs": {
+            "products": {
+              "base": 240000,
+              "discount": 0,
+              "grand": 240000
+            },
+            "delivery": {
+              "base": 10000,
+              "discount": 0,
+              "grand": 10000
+            },
+            "total": {
+              "base": 250000,
+              "discount": 0,
+              "credit": 0,
+              "grand": 250000
+            }
+          },
+          "items": [
+            {
+              "id": 601,
+              "productId": 10001,
+              "variationId": 20001,
+              "quantity": 1,
+              "title": "Mock factor product"
+            }
+          ],
+          "payDrivers": {},
+          "address": {
+            "id": 401,
+            "name": "Mock Recipient",
+            "mobile": "09xxxxxxxxx",
+            "province": "Mock Province",
+            "city": "Mock City",
+            "address": "Mock address"
+          },
+          "vendors": [
+            {
+              "id": 3001,
+              "owner": {
+                "hashId": "mock-vendor-owner-hash"
+              }
+            }
+          ]
+        }
+      },
+      "durationMs": 4
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.972Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/invoice/payable?page=1&perPage=20",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "904",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "data": [
+          {
+            "_fixtureNote": "Synthetic mock fixture shaped after source-observed cart/invoice fields.",
+            "id": 7002,
+            "status": {
+              "code": 7,
+              "title": "UNPAID"
+            },
+            "payableAmount": 250000,
+            "totalPrice": 250000,
+            "credit": 300000,
+            "optionCode": null,
+            "serviceFee": {
+              "applied": false,
+              "amount": 0
+            },
+            "deliveryMethod": "post",
+            "costs": {
+              "products": {
+                "base": 240000,
+                "discount": 0,
+                "grand": 240000
+              },
+              "delivery": {
+                "base": 10000,
+                "discount": 0,
+                "grand": 10000
+              },
+              "total": {
+                "base": 250000,
+                "discount": 0,
+                "credit": 0,
+                "grand": 250000
+              }
+            },
+            "items": [
+              {
+                "id": 501,
+                "productId": 10001,
+                "variationId": 20001,
+                "quantity": 1,
+                "title": "Mock product (not a real listing)",
+                "vendorId": 3001,
+                "price": 240000,
+                "totalPrice": 240000
+              }
+            ],
+            "address": {
+              "id": 401,
+              "name": "Mock Recipient",
+              "mobile": "09xxxxxxxxx",
+              "province": "Mock Province",
+              "city": "Mock City",
+              "address": "Mock address"
+            },
+            "payDrivers": {},
+            "vendors": [
+              {
+                "id": 3001,
+                "owner": {
+                  "hashId": "mock-vendor-owner-hash"
+                }
+              }
+            ]
+          }
+        ],
+        "meta": {
+          "page": 1,
+          "perPage": 20,
+          "total": 1
+        }
+      },
+      "durationMs": 4
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.975Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/invoice/unpaid?page=1&perPage=20",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "882",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "data": [
+          {
+            "_fixtureNote": "Synthetic mock fixture shaped after source-observed cart/invoice fields.",
+            "id": 7002,
+            "status": {
+              "code": 7,
+              "title": "UNPAID"
+            },
+            "payableAmount": 250000,
+            "totalPrice": 250000,
+            "credit": 300000,
+            "optionCode": null,
+            "serviceFee": {
+              "applied": false,
+              "amount": 0
+            },
+            "deliveryMethod": "post",
+            "costs": {
+              "products": {
+                "base": 240000,
+                "discount": 0,
+                "grand": 240000
+              },
+              "delivery": {
+                "base": 10000,
+                "discount": 0,
+                "grand": 10000
+              },
+              "total": {
+                "base": 250000,
+                "discount": 0,
+                "credit": 0,
+                "grand": 250000
+              }
+            },
+            "items": [
+              {
+                "id": 501,
+                "productId": 10001,
+                "variationId": 20001,
+                "quantity": 1,
+                "title": "Mock product (not a real listing)",
+                "vendorId": 3001,
+                "price": 240000,
+                "totalPrice": 240000
+              }
+            ],
+            "address": {
+              "id": 401,
+              "name": "Mock Recipient",
+              "mobile": "09xxxxxxxxx",
+              "province": "Mock Province",
+              "city": "Mock City",
+              "address": "Mock address"
+            },
+            "payDrivers": {},
+            "vendors": [
+              {
+                "id": 3001,
+                "owner": {
+                  "hashId": "mock-vendor-owner-hash"
+                }
+              }
+            ]
+          }
+        ],
+        "meta": {
+          "total": 1
+        }
+      },
+      "durationMs": 3
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.980Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/invoice/7002",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "852",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture shaped after source-observed cart/invoice fields.",
+        "id": 7002,
+        "status": {
+          "code": 7,
+          "title": "UNPAID"
+        },
+        "payableAmount": 250000,
+        "totalPrice": 250000,
+        "credit": 300000,
+        "optionCode": null,
+        "serviceFee": {
+          "applied": false,
+          "amount": 0
+        },
+        "deliveryMethod": "post",
+        "costs": {
+          "products": {
+            "base": 240000,
+            "discount": 0,
+            "grand": 240000
+          },
+          "delivery": {
+            "base": 10000,
+            "discount": 0,
+            "grand": 10000
+          },
+          "total": {
+            "base": 250000,
+            "discount": 0,
+            "credit": 0,
+            "grand": 250000
+          }
+        },
+        "items": [
+          {
+            "id": 501,
+            "productId": 10001,
+            "variationId": 20001,
+            "quantity": 1,
+            "title": "Mock product (not a real listing)",
+            "vendorId": 3001,
+            "price": 240000,
+            "totalPrice": 240000
+          }
+        ],
+        "address": {
+          "id": 401,
+          "name": "Mock Recipient",
+          "mobile": "09xxxxxxxxx",
+          "province": "Mock Province",
+          "city": "Mock City",
+          "address": "Mock address"
+        },
+        "payDrivers": {},
+        "vendors": [
+          {
+            "id": 3001,
+            "owner": {
+              "hashId": "mock-vendor-owner-hash"
+            }
+          }
+        ]
+      },
+      "durationMs": 3
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.984Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/invoice/7002/payment-drivers?utm=research-lab",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "616",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture shaped after select normalizer in module 42484 (main/more/modal driver groups).",
+        "drivers": {
+          "main": [
+            {
+              "id": 2,
+              "title": "Wallet (mock)",
+              "description": "Synthetic wallet driver; not a live eligibility result",
+              "isActive": true,
+              "icon": ""
+            },
+            {
+              "id": 1,
+              "title": "Online gateway (mock)",
+              "description": "Synthetic gateway driver",
+              "isActive": true,
+              "icon": ""
+            },
+            {
+              "id": 8,
+              "title": "Vendor balance (mock)",
+              "description": "Synthetic vendor balance driver",
+              "isActive": true,
+              "icon": ""
+            }
+          ],
+          "more": [
+            {
+              "id": 7,
+              "title": "SalamPay (mock)",
+              "description": "Synthetic credit driver",
+              "isActive": true,
+              "icon": ""
+            }
+          ],
+          "modal": []
+        }
+      },
+      "durationMs": 3
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.989Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "POST",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/invoice/7002/payment",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]",
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "payDrivers": {
+          "wallet": {
+            "amount": 250000
+          }
+        },
+        "callback": "https://basalam.com/cart/payment/result?userId=123"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "78",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "url": "https://mock.invalid/cart/payment/result?success=true&invoiceId=7002"
+      },
+      "durationMs": 4
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.991Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "POST",
+      "base": "internal",
+      "url": "http://127.0.0.1:38195/web/v1/order/factors/9001/payment",
+      "requestHeaders": {
+        "X-Client-Info": "{\"platform\":\"web\",\"project\":\"dalan\",\"name\":\"web.public\",\"version\":\"4.0.39\",\"deviceId\":\"research-lab-mock\"}",
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Cookie": "[REDACTED]",
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "payDrivers": {
+          "wallet": {
+            "amount": 250000
+          }
+        },
+        "invoiceId": 9002,
+        "callback": "https://basalam.com/account/chats/factor/payment/result?userId=123&identifier=mock-vendor-owner-hash"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "94",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "url": "https://mock.invalid/account/chats/factor/payment/result?success=true&invoiceId=9002"
+      },
+      "durationMs": 1
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.993Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "officialGateway",
+      "url": "http://127.0.0.1:38195/v1/baskets?refresh=true&source_page=basket",
+      "requestHeaders": {
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "661",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture following the official SDK BasketResponse field names (snake_case).",
+        "id": 7001,
+        "item_count": 1,
+        "show_recipient_mobile": false,
+        "delivery_method": "post",
+        "costs": {
+          "products": {
+            "base": 240000,
+            "discount": 0,
+            "grand": 240000
+          },
+          "delivery": {
+            "base": 10000,
+            "discount": 0,
+            "grand": 10000
+          },
+          "total": {
+            "base": 250000,
+            "discount": 0,
+            "credit": 0,
+            "grand": 250000
+          }
+        },
+        "errors": [],
+        "error_count": 0,
+        "coupon": null,
+        "option_code": null,
+        "address": {
+          "id": 401,
+          "name": "Mock Recipient",
+          "mobile": "09xxxxxxxxx",
+          "province": "Mock Province",
+          "city": "Mock City",
+          "address": "Mock address"
+        },
+        "vendors": [
+          {
+            "id": 3001,
+            "title": "Mock Vendor",
+            "owner": {
+              "hash_id": "mock-vendor-owner-hash"
+            }
+          }
+        ]
+      },
+      "durationMs": 1
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.995Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "officialGateway",
+      "url": "http://127.0.0.1:38195/v1/invoices/payable?page=1&per_page=20",
+      "requestHeaders": {
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "278",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture. Official payable response schema is unspecified ({}), so only illustrative fields are included.",
+        "data": [
+          {
+            "id": 7002,
+            "amount": 250000,
+            "status": "payable",
+            "created_at": "2026-01-01T00:00:00Z"
+          }
+        ],
+        "pagination": {
+          "page": 1,
+          "per_page": 20,
+          "total": 1
+        }
+      },
+      "durationMs": 2
+    },
+    {
+      "timestamp": "2026-12-30T20:14:21.996Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "officialGateway",
+      "url": "http://127.0.0.1:38195/v1/invoices/unpaid?page=1&per_page=20",
+      "requestHeaders": {
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "276",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture. Official unpaid response schema is unspecified ({}), so only illustrative fields are included.",
+        "data": [
+          {
+            "id": 7002,
+            "amount": 250000,
+            "status": "unpaid",
+            "created_at": "2026-01-01T00:00:00Z"
+          }
+        ],
+        "pagination": {
+          "page": 1,
+          "per_page": 20,
+          "total": 1
+        }
+      },
+      "durationMs": 1
+    },
+    {
+      "timestamp": "2026-12-30T20:14:22.003Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "POST",
+      "base": "officialGateway",
+      "url": "http://127.0.0.1:38195/v1/invoices/7002/payments",
+      "requestHeaders": {
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "pay_drivers": {
+          "mock_driver": {
+            "amount": 250000,
+            "option_code": "mock"
+          }
+        },
+        "callback": "https://mock.invalid/payment/callback",
+        "option_code": "mock"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "71",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:21 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "url": "https://mock.invalid/official/payment/callback?payment_id=999"
+      },
+      "durationMs": 6
+    },
+    {
+      "timestamp": "2026-12-30T20:14:22.006Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "POST",
+      "base": "officialGateway",
+      "url": "http://127.0.0.1:38195/v1/users/123/balance",
+      "requestHeaders": {
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "filters": [
+          {
+            "cash": true,
+            "settleable": true,
+            "vendor": false,
+            "customer": true,
+            "gold": false,
+            "salam_tamin": false
+          }
+        ]
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "14",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:22 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": [
+        300000,
+        50000
+      ],
+      "durationMs": 3
+    },
+    {
+      "timestamp": "2026-12-30T20:14:22.009Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "POST",
+      "base": "officialGateway",
+      "url": "http://127.0.0.1:38195/v1/users/123/expenses",
+      "requestHeaders": {
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]",
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "reference_id": 456,
+        "amount": 10000,
+        "description": "Payment for order #456",
+        "reason_id": 1,
+        "types": [
+          1,
+          2
+        ],
+        "settleable": true,
+        "references": {
+          "order_id": 456,
+          "payment_method": 1
+        },
+        "first_spent_from_cash": false
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "433",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:22 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture shaped after official SpendResponse. Values are illustrative SDK-example-like test values, not a real spend.",
+        "id": 424242,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "deleted_at": null,
+        "amount": 10000,
+        "description": "Mock only - Spend Credit contract test",
+        "user_id": 123,
+        "client_id": 1,
+        "reference_id": 456,
+        "reason": null,
+        "rollback_reason": null,
+        "items": [],
+        "references": []
+      },
+      "durationMs": 2
+    },
+    {
+      "timestamp": "2026-12-30T20:14:22.010Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "officialGateway",
+      "url": "http://127.0.0.1:38195/v1/customer-orders",
+      "requestHeaders": {
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "493",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:22 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock fixture. Response envelope follows OrdersResponse: { data: [OrderSummaryResponse...] }.",
+        "data": [
+          {
+            "id": 8001,
+            "hash_id": "mock-order-hash",
+            "amount_drivers": [],
+            "amount": 250000,
+            "has_credit": false,
+            "bnpl_amount": 0,
+            "installment_amount": 0,
+            "coupon_discount": 0,
+            "credit_amount": 0,
+            "paid_at": "2026-01-01T00:00:00Z",
+            "coupon_code": null,
+            "created_at": "2026-01-01T00:00:00Z",
+            "customer": {
+              "id": 123
+            },
+            "parcels": [],
+            "have_pro_discount": false
+          }
+        ],
+        "next_cursor": null,
+        "previous_cursor": null
+      },
+      "durationMs": 1
+    },
+    {
+      "timestamp": "2026-12-30T20:14:22.014Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "officialGateway",
+      "url": "http://127.0.0.1:38195/v1/customer-orders/8001",
+      "requestHeaders": {
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "492",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:22 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "_fixtureNote": "Synthetic mock detail fixture following OrderResponse required fields; parcels are synthetic.",
+        "id": 8001,
+        "hash_id": "mock-order-hash",
+        "amount_drivers": [],
+        "amount": 250000,
+        "has_credit": false,
+        "bnpl_amount": 0,
+        "installment_amount": 0,
+        "coupon": null,
+        "coupons": null,
+        "coupon_discount": 0,
+        "credit_amount": 0,
+        "paid_at": "2026-01-01T00:00:00Z",
+        "created_at": "2026-01-01T00:00:00Z",
+        "customer": {
+          "id": 123
+        },
+        "parcels": [],
+        "service_fee": null,
+        "pro_subscription_id": null,
+        "pro_subscription_amount": null
+      },
+      "durationMs": 3
+    },
+    {
+      "timestamp": "2026-12-30T20:14:22.016Z",
+      "type": "http_exchange",
+      "mode": "mock",
+      "method": "GET",
+      "base": "officialGateway",
+      "url": "http://127.0.0.1:38195/v1/pay/methods?include_disabled=false",
+      "requestHeaders": {
+        "Accept": "application/json",
+        "Authorization": "[REDACTED]"
+      },
+      "status": 200,
+      "ok": true,
+      "contentType": "application/json; charset=utf-8",
+      "responseHeaders": {
+        "connection": "keep-alive",
+        "content-length": "48",
+        "content-type": "application/json; charset=utf-8",
+        "date": "Wed, 30 Dec 2026 20:14:22 GMT",
+        "keep-alive": "timeout=5",
+        "x-mock-server": "research-lab"
+      },
+      "responseBody": {
+        "data": [
+          {
+            "id": 2,
+            "title": "Mock wallet method"
+          }
+        ]
+      },
+      "durationMs": 2
+    }
+  ]
+}

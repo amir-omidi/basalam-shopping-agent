@@ -1,0 +1,293 @@
+{
+  "schemaVersion": 1,
+  "lab": "basalam-checkout-research",
+  "description": "Isolated source/mock research configuration. No production module imports this file.",
+  "sourceBundleDirectory": "downloaded public JS bundles outside the repository (read-only evidence; not required at runtime)",
+  "hostAllowlist": {
+    "live": [
+      "services.basalam.com",
+      "order-stage-1.basalam.com",
+      "openapi.basalam.com"
+    ],
+    "mock": [
+      "127.0.0.1",
+      "localhost"
+    ]
+  },
+  "timeouts": {
+    "requestMs": 15000
+  },
+  "clients": {
+    "internal": {
+      "baseUrl": "https://services.basalam.com",
+      "auth": "first-party browser session (Bearer + credentials/cookies in source)",
+      "identityHeader": "X-Client-Info",
+      "source": "71536-d5f268db39931bb1.js client ae; 86432-ddbdeb88e7052c5e.js module 42530"
+    },
+    "internalInactive": {
+      "baseUrl": "https://order-stage-1.basalam.com",
+      "auth": "first-party browser session",
+      "source": "71536-d5f268db39931bb1.js client oe; 86432 module 42530"
+    },
+    "officialGateway": {
+      "baseUrl": "https://openapi.basalam.com",
+      "auth": "SalamAPI Gateway bearer/OAuth/Client Credentials depending on operation; see report section 7",
+      "source": "reports/openai_document.json (local snapshot of official OpenAPI)"
+    }
+  },
+  "endpoints": {
+    "basket.read": {
+      "base": "internal",
+      "method": "GET",
+      "path": "/web/v1/order/basket",
+      "sideEffect": "read",
+      "auth": "required",
+      "source": "module 42530 nm/r; 71536 client AO"
+    },
+    "basket.summary": {
+      "base": "internal",
+      "method": "GET",
+      "path": "/web/v1/order/basket/summary",
+      "sideEffect": "read",
+      "auth": "required",
+      "source": "module 42530 xq"
+    },
+    "basket.add": {
+      "base": "internal",
+      "method": "POST",
+      "path": "/web/v1/order/basket/item",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 bB; query light, body {productId, quantity=1, variationId=null}"
+    },
+    "basket.addBatch": {
+      "base": "internal",
+      "method": "POST",
+      "path": "/web/v1/order/basket/items",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 R8; query light, body {items, type=default}"
+    },
+    "basket.itemDelete": {
+      "base": "internal",
+      "method": "DELETE",
+      "path": "/web/v1/order/basket/item/{id}",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 x6"
+    },
+    "basket.shippingRatesRead": {
+      "base": "internal",
+      "method": "GET",
+      "path": "/web/v1/order/basket/shipping-rates",
+      "sideEffect": "read",
+      "auth": "required",
+      "source": "module 42530 Mi"
+    },
+    "basket.shippingRatesSelect": {
+      "base": "internal",
+      "method": "PUT",
+      "path": "/web/v1/order/basket/shipping-rates",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 dx; body is caller-supplied shipping-rate selection data"
+    },
+    "basket.addressRead": {
+      "base": "internal",
+      "method": "GET",
+      "path": "/web/v1/order/address",
+      "sideEffect": "read",
+      "auth": "required",
+      "source": "module 42530 ww"
+    },
+    "basket.addressSelect": {
+      "base": "internal",
+      "method": "PUT",
+      "path": "/web/v1/order/basket/address",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 LI; body {addressId}"
+    },
+    "basket.deliveryMethodSelect": {
+      "base": "internal",
+      "method": "PUT",
+      "path": "/web/v1/order/basket/delivery-method",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 Xn; body {deliveryMethod}"
+    },
+    "factor.create": {
+      "base": "internal",
+      "method": "POST",
+      "path": "/web/v1/order/factors",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 ay; caller body {userId, vendorId} observed in bundle 18346"
+    },
+    "factor.addItems": {
+      "base": "internal",
+      "method": "POST",
+      "path": "/web/v1/order/factors/items",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 on; body {factorId, type:default, items:[{quantity, product_id, variation_id}]}"
+    },
+    "factor.get": {
+      "base": "internal",
+      "method": "GET",
+      "path": "/web/v1/order/factors/{id}",
+      "sideEffect": "read",
+      "auth": "required",
+      "source": "module 42530 KU"
+    },
+    "factor.delete": {
+      "base": "internal",
+      "method": "DELETE",
+      "path": "/web/v1/order/factors/{id}",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 JN"
+    },
+    "factor.pay": {
+      "base": "internal",
+      "method": "POST",
+      "path": "/web/v1/order/factors/{factorId}/payment",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 vn; factor payment hook module 42512"
+    },
+    "factor.method": {
+      "base": "internal",
+      "method": "POST",
+      "path": "/web/v1/order/factors/method",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 Fp"
+    },
+    "invoice.payable": {
+      "base": "internal",
+      "method": "GET",
+      "path": "/web/v1/order/invoice/payable",
+      "sideEffect": "read",
+      "auth": "required",
+      "source": "module 42530 u_"
+    },
+    "invoice.unpaid": {
+      "base": "internal",
+      "method": "GET",
+      "path": "/web/v1/order/invoice/unpaid",
+      "sideEffect": "read",
+      "auth": "required",
+      "source": "module 42530 r_"
+    },
+    "invoice.get": {
+      "base": "internal",
+      "method": "GET",
+      "path": "/web/v1/order/invoice/{id}",
+      "sideEffect": "read",
+      "auth": "required",
+      "source": "module 42530 iI"
+    },
+    "invoice.paymentDrivers": {
+      "base": "internal",
+      "method": "GET",
+      "path": "/web/v1/order/invoice/{id}/payment-drivers",
+      "sideEffect": "read",
+      "auth": "required",
+      "source": "module 42530 sN; hook module 68802 select qc"
+    },
+    "invoice.payment": {
+      "base": "internal",
+      "method": "POST",
+      "path": "/web/v1/order/invoice/{id}/payment",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 CQ; strips top-level invoiceId before POST"
+    },
+    "invoice.delete": {
+      "base": "internal",
+      "method": "DELETE",
+      "path": "/web/v1/order/invoice/{id}",
+      "sideEffect": "state-changing",
+      "auth": "required",
+      "source": "module 42530 FT"
+    },
+    "official.basketRead": {
+      "base": "officialGateway",
+      "method": "GET",
+      "path": "/v1/baskets",
+      "sideEffect": "read",
+      "source": "OpenAPI get_active_basket_v2_basket_get; SDK get_baskets"
+    },
+    "official.productVariationStatus": {
+      "base": "officialGateway",
+      "method": "GET",
+      "path": "/v1/baskets/products/{product_id}/status",
+      "sideEffect": "read",
+      "source": "OpenAPI get_product_variation_status_v2_basket_product__product_id__status_get"
+    },
+    "official.invoicePayable": {
+      "base": "officialGateway",
+      "method": "GET",
+      "path": "/v1/invoices/payable",
+      "sideEffect": "read",
+      "source": "OpenAPI get_payable_invoices_v2_invoice_payable_get; required page, per_page"
+    },
+    "official.invoiceUnpaid": {
+      "base": "officialGateway",
+      "method": "GET",
+      "path": "/v1/invoices/unpaid",
+      "sideEffect": "read",
+      "source": "OpenAPI get_payable_invoices_v2_invoice_unpaid_get"
+    },
+    "official.invoicePayment": {
+      "base": "officialGateway",
+      "method": "POST",
+      "path": "/v1/invoices/{invoice_id}/payments",
+      "sideEffect": "state-changing",
+      "source": "OpenAPI create_payment_v2_invoice__invoice_id__payment_post"
+    },
+    "official.walletBalance": {
+      "base": "officialGateway",
+      "method": "POST",
+      "path": "/v1/users/{user_id}/balance",
+      "sideEffect": "read-semantics-but-POST",
+      "source": "OpenAPI balance_v2_user__user_id__balance_post; HTTP POST so lab blocks it in live-read-only"
+    },
+    "official.spendCredit": {
+      "base": "officialGateway",
+      "method": "POST",
+      "path": "/v1/users/{user_id}/expenses",
+      "sideEffect": "state-changing",
+      "source": "OpenAPI spend_credit; SDK create_expense"
+    },
+    "official.customerOrders": {
+      "base": "officialGateway",
+      "method": "GET",
+      "path": "/v1/customer-orders",
+      "sideEffect": "read",
+      "source": "OpenAPI customer_list_orders_v3_customer_orders_get"
+    },
+    "official.customerOrder": {
+      "base": "officialGateway",
+      "method": "GET",
+      "path": "/v1/customer-orders/{order_id}",
+      "sideEffect": "read",
+      "source": "OpenAPI customer_order_details_v3_customer_orders__order_id__get"
+    },
+    "official.payMethods": {
+      "base": "officialGateway",
+      "method": "GET",
+      "path": "/v1/pay/methods",
+      "sideEffect": "read",
+      "source": "OpenAPI get_methods_v1_pay_methods_get"
+    },
+    "official.paymentCallback": {
+      "base": "officialGateway",
+      "method": "POST",
+      "path": "/v1/payments/{payment_id}/callbacks",
+      "sideEffect": "state-changing",
+      "source": "OpenAPI Payment Callback"
+    }
+  }
+}

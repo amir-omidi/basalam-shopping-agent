@@ -1,0 +1,15 @@
+{
+  "name": "basalam-checkout-research-lab",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Disposable, isolated research lab for Basalam basket, invoice/factor, and wallet-payment API investigation. Not production code.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/lab.test.js",
+    "research:mock": "node src/run-research.js",
+    "research:live-read-only": "node src/run-research.js"
+  }
+}

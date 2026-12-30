@@ -1,0 +1,46 @@
+{
+  "_fixtureNote": "Synthetic mock fixture. No real user, address, product, or order data.",
+  "id": 7001,
+  "itemCount": 1,
+  "showRecipientMobile": false,
+  "deliveryMethod": "post",
+  "payableAmount": 250000,
+  "totalPrice": 250000,
+  "credit": 300000,
+  "optionCode": null,
+  "serviceFee": {
+    "applied": false,
+    "amount": 0
+  },
+  "costs": {
+    "products": { "base": 240000, "discount": 0, "grand": 240000 },
+    "delivery": { "base": 10000, "discount": 0, "grand": 10000 },
+    "total": { "base": 250000, "discount": 0, "credit": 0, "grand": 250000 }
+  },
+  "items": [
+    {
+      "id": 501,
+      "productId": 10001,
+      "variationId": 20001,
+      "quantity": 1,
+      "title": "Mock product (not a real listing)",
+      "vendorId": 3001,
+      "price": 240000,
+      "totalPrice": 240000,
+      "isAvailable": true,
+      "stock": 5
+    }
+  ],
+  "payDrivers": {
+    "vendorBalance": { "amount": 0 }
+  },
+  "address": {
+    "id": 401,
+    "name": "Mock Recipient",
+    "mobile": "09xxxxxxxxx",
+    "province": "Mock Province",
+    "city": "Mock City",
+    "address": "Mock address"
+  },
+  "errors": []
+}

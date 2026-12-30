@@ -1,8 +1,11 @@
 import { AlertCircle, FlaskConical } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import AgentActivity from './components/AgentActivity';
 import ExecutionHistory from './components/ExecutionHistory';
+import InternalCheckoutSection from './components/InternalCheckoutSection';
 import ProductGrid from './components/ProductGrid';
 import SearchBar from './components/SearchBar';
+import { useCheckoutWorkflow } from './hooks/useCheckoutWorkflow';
 import { useShoppingAgent } from './hooks/useShoppingAgent';
 
 function RecommendationSkeleton() {
@@ -45,11 +48,19 @@ export default function App() {
     error,
     historyOpen,
     setHistoryOpen,
-    purchaseNotices,
-    requestPurchase,
     submit,
     mode,
   } = useShoppingAgent();
+  const checkoutWorkflow = useCheckoutWorkflow();
+  const checkoutSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (checkoutWorkflow.runId === 0) return;
+    checkoutSectionRef.current?.scrollIntoView?.({
+      behavior: 'smooth',
+      block: 'start',
+    });
+  }, [checkoutWorkflow.runId]);
 
   const hasSubmitted = status !== 'idle';
   const isMock = mode === 'mock';
@@ -129,9 +140,8 @@ export default function App() {
             <ProductGrid
               products={products}
               query={submittedQuery}
-              purchaseNotices={purchaseNotices}
               onPurchase={(product) => {
-                void requestPurchase(product);
+                checkoutWorkflow.start(product);
               }}
             />
           </div>
@@ -143,6 +153,17 @@ export default function App() {
             open={historyOpen}
             onToggle={() => setHistoryOpen((previous) => !previous)}
           />
+        )}
+
+        {checkoutWorkflow.product && (
+          <div ref={checkoutSectionRef} className="mt-8 w-full max-w-[980px]">
+            <InternalCheckoutSection
+              product={checkoutWorkflow.product}
+              session={checkoutWorkflow.session}
+              phase={checkoutWorkflow.phase}
+              error={checkoutWorkflow.error}
+            />
+          </div>
         )}
       </main>
     </div>

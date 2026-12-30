@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getAgentMode, submitShoppingRequest } from '../services/agentApi';
-import {
-  PURCHASE_AVAILABLE,
-  purchaseProduct,
-} from '../services/purchaseApi';
 import type {
   AgentEvent,
   AgentStatus,
@@ -18,9 +14,6 @@ export function useShoppingAgent() {
   const [products, setProducts] = useState<RecommendedProduct[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [purchaseNotices, setPurchaseNotices] = useState<
-    Record<string, string>
-  >({});
   const [mode] = useState(() => getAgentMode());
 
   const abortRef = useRef<AbortController | null>(null);
@@ -52,7 +45,6 @@ export function useShoppingAgent() {
       setProducts([]);
       setError(null);
       setHistoryOpen(false);
-      setPurchaseNotices({});
 
       try {
         const response = await submitShoppingRequest(text, {
@@ -120,14 +112,6 @@ export function useShoppingAgent() {
     [query],
   );
 
-  const requestPurchase = useCallback(async (product: RecommendedProduct) => {
-    const result = await purchaseProduct(product);
-    setPurchaseNotices((previous) => ({
-      ...previous,
-      [result.productId]: result.message,
-    }));
-  }, []);
-
   return {
     query,
     setQuery,
@@ -138,9 +122,6 @@ export function useShoppingAgent() {
     error,
     historyOpen,
     setHistoryOpen,
-    purchaseAvailable: PURCHASE_AVAILABLE,
-    purchaseNotices,
-    requestPurchase,
     submit,
     mode,
   };

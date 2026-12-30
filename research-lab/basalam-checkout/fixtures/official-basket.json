@@ -1,0 +1,31 @@
+{
+  "_fixtureNote": "Synthetic mock fixture following the official SDK BasketResponse field names (snake_case).",
+  "id": 7001,
+  "item_count": 1,
+  "show_recipient_mobile": false,
+  "delivery_method": "post",
+  "costs": {
+    "products": { "base": 240000, "discount": 0, "grand": 240000 },
+    "delivery": { "base": 10000, "discount": 0, "grand": 10000 },
+    "total": { "base": 250000, "discount": 0, "credit": 0, "grand": 250000 }
+  },
+  "errors": [],
+  "error_count": 0,
+  "coupon": null,
+  "option_code": null,
+  "address": {
+    "id": 401,
+    "name": "Mock Recipient",
+    "mobile": "09xxxxxxxxx",
+    "province": "Mock Province",
+    "city": "Mock City",
+    "address": "Mock address"
+  },
+  "vendors": [
+    {
+      "id": 3001,
+      "title": "Mock Vendor",
+      "owner": { "hash_id": "mock-vendor-owner-hash" }
+    }
+  ]
+}

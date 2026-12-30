@@ -1,0 +1,38 @@
+{
+  "_fixtureNote": "Synthetic mock fixture shaped after select normalizer in module 42484 (main/more/modal driver groups).",
+  "drivers": {
+    "main": [
+      {
+        "id": 2,
+        "title": "Wallet (mock)",
+        "description": "Synthetic wallet driver; not a live eligibility result",
+        "isActive": true,
+        "icon": ""
+      },
+      {
+        "id": 1,
+        "title": "Online gateway (mock)",
+        "description": "Synthetic gateway driver",
+        "isActive": true,
+        "icon": ""
+      },
+      {
+        "id": 8,
+        "title": "Vendor balance (mock)",
+        "description": "Synthetic vendor balance driver",
+        "isActive": true,
+        "icon": ""
+      }
+    ],
+    "more": [
+      {
+        "id": 7,
+        "title": "SalamPay (mock)",
+        "description": "Synthetic credit driver",
+        "isActive": true,
+        "icon": ""
+      }
+    ],
+    "modal": []
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "_fixtureNote": "Synthetic mock fixture shaped after official SpendResponse. Values are illustrative SDK-example-like test values, not a real spend.",
+  "id": 424242,
+  "created_at": "2026-01-01T00:00:00Z",
+  "updated_at": "2026-01-01T00:00:00Z",
+  "deleted_at": null,
+  "amount": 10000,
+  "description": "Mock only - Spend Credit contract test",
+  "user_id": 123,
+  "client_id": 1,
+  "reference_id": 456,
+  "reason": null,
+  "rollback_reason": null,
+  "items": [],
+  "references": []
+}
