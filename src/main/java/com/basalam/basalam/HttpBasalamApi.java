@@ -96,6 +96,12 @@ public class HttpBasalamApi implements BasalamApi {
         if (!parsed.validEmpty()) {
             throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product search response");
         }
+        if (!parsed.fallbackOnEmpty()) {
+            // The observed POST /v1/products/search empty envelope is an explicit
+            // {"products":[]} response; it is a legitimate empty search, not an
+            // undocumented empty shape that needs listing fallback.
+            return new ProductSearchPage(List.of(), null, false);
+        }
         // The POST response schema is undocumented. Fall back only after a valid,
         // recognized empty response; malformed or unrecognized payloads fail closed.
         // GET /v2/products uses a product-ID cursor, never the search offset start.
@@ -503,17 +509,17 @@ public class HttpBasalamApi implements BasalamApi {
         }
     }
 
-    private record ParsedSearch(List<Product> products, boolean validEmpty) {
+    private record ParsedSearch(List<Product> products, boolean validEmpty, boolean fallbackOnEmpty) {
         static ParsedSearch products(List<Product> products) {
-            return new ParsedSearch(products, false);
+            return new ParsedSearch(products, false, false);
         }
 
-        static ParsedSearch empty() {
-            return new ParsedSearch(List.of(), true);
+        static ParsedSearch empty(boolean fallbackOnEmpty) {
+            return new ParsedSearch(List.of(), true, fallbackOnEmpty);
         }
 
         static ParsedSearch unrecognized() {
-            return new ParsedSearch(List.of(), false);
+            return new ParsedSearch(List.of(), false, false);
         }
     }
 
@@ -530,7 +536,7 @@ public class HttpBasalamApi implements BasalamApi {
         }
         if (root.isArray()) {
             if (root.isEmpty()) {
-                return ParsedSearch.empty();
+                return ParsedSearch.empty(true);
             }
             ProductScan scan = new ProductScan();
             scanProducts(root, scan, 1);
@@ -538,7 +544,21 @@ public class HttpBasalamApi implements BasalamApi {
         }
         if (root.isObject()) {
             if (root.isEmpty()) {
-                return ParsedSearch.empty();
+                return ParsedSearch.empty(true);
+            }
+            JsonNode productsNode = root.get("products");
+            if (productsNode != null && productsNode.isArray()) {
+                if (productsNode.isEmpty()) {
+                    // Observed live POST /v1/products/search shape: the product
+                    // collection is the top-level "products" array, and an empty
+                    // search returns products:[] (usually with meta.count=0).
+                    return ParsedSearch.empty(false);
+                }
+                ProductScan scan = new ProductScan();
+                scanProducts(productsNode, scan, 1);
+                return scan.products.isEmpty()
+                        ? ParsedSearch.unrecognized()
+                        : ParsedSearch.products(scan.products);
             }
             ProductScan scan = new ProductScan();
             scanProducts(root, scan, 0);
@@ -546,7 +566,7 @@ public class HttpBasalamApi implements BasalamApi {
                 return ParsedSearch.products(scan.products);
             }
             if (scan.recognizedEmpty && !scan.invalidContainer && !scan.invalidProduct) {
-                return ParsedSearch.empty();
+                return ParsedSearch.empty(true);
             }
         }
         return ParsedSearch.unrecognized();
@@ -562,7 +582,7 @@ public class HttpBasalamApi implements BasalamApi {
                 return;
             }
             for (JsonNode child : node) {
-                if (looksLikeProduct(child)) {
+                if (looksLikeProduct(child, ProductSource.SEARCH)) {
                     Product p = parseProduct(child, ProductSource.SEARCH);
                     if (p != null) {
                         scan.products.add(p);
@@ -576,7 +596,7 @@ public class HttpBasalamApi implements BasalamApi {
             return;
         }
         if (node.isObject()) {
-            if (depth > 0 && looksLikeProduct(node)) {
+            if (depth > 0 && looksLikeProduct(node, ProductSource.SEARCH)) {
                 Product p = parseProduct(node, ProductSource.SEARCH);
                 if (p != null) {
                     scan.products.add(p);
@@ -622,7 +642,7 @@ public class HttpBasalamApi implements BasalamApi {
         }
         List<Product> out = new ArrayList<>();
         for (JsonNode item : data) {
-            if (!looksLikeProduct(item)) {
+            if (!looksLikeProduct(item, ProductSource.LIST)) {
                 continue;
             }
             Product p = parseProduct(item, ProductSource.LIST);
@@ -648,9 +668,13 @@ public class HttpBasalamApi implements BasalamApi {
         return cursor.intValue();
     }
 
-    private static boolean looksLikeProduct(JsonNode node) {
+    private static boolean looksLikeProduct(JsonNode node, ProductSource source) {
         if (node == null || !node.isObject()) return false;
-        return node.hasNonNull("id") && node.hasNonNull("title");
+        if (!node.hasNonNull("id")) return false;
+        if (node.hasNonNull("title")) return true;
+        // GET /v2/products and detail responses use "title"; the observed
+        // POST /v1/products/search product shape uses "name".
+        return source == ProductSource.SEARCH && node.hasNonNull("name");
     }
 
     private enum ProductSource {
@@ -666,6 +690,9 @@ public class HttpBasalamApi implements BasalamApi {
             return null;
         }
         String title = text(node, "title");
+        if (title.isBlank()) {
+            title = text(node, "name");
+        }
         JsonNode vendor = node.path("vendor");
         JsonNode category = node.path("category");
         JsonNode shippingData = node.path("shipping_data");
@@ -693,30 +720,36 @@ public class HttpBasalamApi implements BasalamApi {
         boolean listSource = source == ProductSource.LIST;
         boolean detailSource = source == ProductSource.DETAIL;
         Boolean saleable = detailSource ? boolField(node, "is_saleable") : null;
+        Long primaryPrice = firstLong(node, "primary_price", "primaryPrice");
+        String vendorName = firstTextOrNull(vendor, "title", "name");
+        String categoryTitle = textOrNull(category, "title");
+        if (categoryTitle == null) {
+            categoryTitle = textOrNull(node, "categoryTitle");
+        }
         return Product.builder()
                 .id(id)
                 .title(title)
                 .price(longFieldOrNull(node, "price"))
-                .primaryPrice(longFieldOrNull(node, "primary_price"))
+                .primaryPrice(primaryPrice)
                 .discount(discountField(node))
-                .rating(doubleField(node, "rating"))
-                .reviewCount(intFieldOrNull(node, "review_count"))
-                .inventory(intFieldOrNull(node, "inventory"))
+                .rating(ratingValue(node))
+                .reviewCount(reviewCountValue(node))
+                .inventory(firstIntOrNull(node, "inventory", "stock"))
                 .variantStock(variantStock)
-                .canAddToCart(boolField(node, "can_add_to_cart"))
+                .canAddToCart(firstBool(node, "can_add_to_cart", "canAddToCart"))
                 .saleable(saleable)
-                .showable(listSource ? null : boolField(node, "is_showable"))
-                .available(listSource ? null : boolField(node, "is_available"))
+                .showable(listSource ? null : firstBool(node, "is_showable", "IsShowable"))
+                .available(listSource ? null : firstBool(node, "is_available", "IsAvailable"))
                 .published(detailSource ? null : boolField(node, "published"))
-                .hasVariation(detailSource ? null : boolField(node, "has_variation"))
-                .hasSelectableVariation(listSource ? null : boolField(node, "has_selectable_variation"))
+                .hasVariation(detailSource ? null : firstBool(node, "has_variation", "hasVariation"))
+                .hasSelectableVariation(listSource ? null : firstBool(node, "has_selectable_variation", "hasSelectableVariation"))
                 .imageUrl(photoUrl(node))
                 .productUrl(textOrNull(node, "url"))
-                .vendorName(textOrNull(vendor, "title"))
+                .vendorName(vendorName)
                 .vendorId(longFieldOrNull(vendor, "id"))
-                .categoryTitle(textOrNull(category, "title"))
-                .preparationDays(intFieldOrNull(node, "preparation_day"))
-                .freeShipping(boolField(node, "is_free_shipping"))
+                .categoryTitle(categoryTitle)
+                .preparationDays(firstIntOrNull(node, "preparation_day", "preparationDays"))
+                .freeShipping(firstBool(node, "is_free_shipping", "isFreeShipping"))
                 .shippingIllegalIran(shippingData.isObject() ? boolField(shippingData, "illegal_for_iran") : null)
                 .shippingIllegalSameCity(shippingData.isObject() ? boolField(shippingData, "illegal_for_same_city") : null)
                 .summary(trim(textOrNull(node, "summary"), 500))
@@ -726,6 +759,30 @@ public class HttpBasalamApi implements BasalamApi {
                 .attributeGroups(detailSource ? parseAttributeGroups(node.path("attribute_groups")) : null)
                 .detailLoaded(detailSource)
                 .build();
+    }
+
+    private static Double ratingValue(JsonNode node) {
+        JsonNode rating = node.path("rating");
+        if (rating.isObject()) {
+            JsonNode average = rating.path("average");
+            if (average.isNumber()) return average.asDouble();
+            if (average.isTextual()) {
+                try {
+                    return Double.parseDouble(average.asText());
+                } catch (NumberFormatException ignored) {
+                    return null;
+                }
+            }
+            return null;
+        }
+        return doubleField(node, "rating");
+    }
+
+    private static Integer reviewCountValue(JsonNode node) {
+        Integer reviewCount = intFieldOrNull(node, "review_count");
+        if (reviewCount != null) return reviewCount;
+        JsonNode rating = node.path("rating");
+        return rating.isObject() ? intFieldOrNull(rating, "count") : null;
     }
 
     /**
@@ -914,7 +971,7 @@ public class HttpBasalamApi implements BasalamApi {
         if (photo == null || photo.isMissingNode() || photo.isNull()) return null;
         if (photo.isTextual()) return photo.asText();
         if (photo.isObject()) {
-            for (String key : List.of("md", "lg", "sm", "original", "xs", "url")) {
+            for (String key : List.of("md", "MEDIUM", "lg", "sm", "SMALL", "original", "xs", "url")) {
                 if (photo.hasNonNull(key) && photo.get(key).isTextual()) {
                     return photo.get(key).asText();
                 }
@@ -1187,6 +1244,30 @@ public class HttpBasalamApi implements BasalamApi {
     private static Long firstLong(JsonNode node, String... fields) {
         for (String field : fields) {
             Long v = longFieldOrNull(node, field);
+            if (v != null) return v;
+        }
+        return null;
+    }
+
+    private static Integer firstIntOrNull(JsonNode node, String... fields) {
+        for (String field : fields) {
+            Integer v = intFieldOrNull(node, field);
+            if (v != null) return v;
+        }
+        return null;
+    }
+
+    private static Boolean firstBool(JsonNode node, String... fields) {
+        for (String field : fields) {
+            Boolean v = boolField(node, field);
+            if (v != null) return v;
+        }
+        return null;
+    }
+
+    private static String firstTextOrNull(JsonNode node, String... fields) {
+        for (String field : fields) {
+            String v = textOrNull(node, field);
             if (v != null) return v;
         }
         return null;

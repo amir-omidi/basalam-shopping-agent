@@ -283,7 +283,7 @@ class HttpBasalamApiTest {
         respond("GET", "/v2/products", 200, "{\"data\":[]}");
         HttpBasalamApi api = api(0, 2000);
 
-        for (String emptyBody : List.of("{}", "[]", "{\"data\":[]}", "{\"products\":[]}")) {
+        for (String emptyBody : List.of("{}", "[]", "{\"data\":[]}")) {
             requests.clear();
             hits.clear();
             respond("POST", "/v1/products/search", 200, emptyBody);
@@ -296,6 +296,164 @@ class HttpBasalamApiTest {
             assertFalse(fallback.query().contains("cursor"));
             assertFalse(fallback.query().contains("start"));
         }
+    }
+
+    @Test
+    void searchExplicitEmptyProductsArrayIsLegitimateEmptyWithoutFallback() {
+        respond("GET", "/v2/products", 200, fixture("products_search_fallback.json"));
+        HttpBasalamApi api = api(0, 2000);
+
+        for (String emptyBody : List.of(
+                "{\"products\":[]}",
+                "{\"products\":[],\"meta\":{\"count\":0},\"metadata\":{},\"facets\":[]}")) {
+            requests.clear();
+            hits.clear();
+            respond("POST", "/v1/products/search", 200, emptyBody);
+            ProductSearchPage page = api.searchProductsPage("فنجان", 5, 10);
+            assertTrue(page.products().isEmpty());
+            assertNull(page.nextCursor());
+            assertFalse(page.fallback());
+            assertEquals(1, requests.size());
+            assertEquals(0, hits.getOrDefault("/v2/products", new AtomicInteger()).get());
+        }
+    }
+
+    @Test
+    void searchParsesObservedLiveSearchProductsEnvelope() {
+        respond("POST", "/v1/products/search", 200, fixture("synthetic_products_search_live_shape.json"));
+        HttpBasalamApi api = api(0, 2000);
+
+        ProductSearchPage page = api.searchProductsPage("ماگ", 5, 0);
+
+        assertFalse(page.fallback());
+        assertNull(page.nextCursor());
+        assertEquals(2, page.products().size());
+        assertEquals(1, requests.size());
+        assertEquals(0, hits.getOrDefault("/v2/products", new AtomicInteger()).get());
+        Recorded search = requests.get(0);
+        assertEquals("POST", search.method());
+        assertEquals("/v1/products/search", search.path());
+        JsonNode searchBody = Json.parse(search.body());
+        assertEquals(3, searchBody.size());
+        assertEquals("ماگ", searchBody.get("q").asText());
+        assertEquals(5, searchBody.get("rows").asInt());
+        assertEquals(0, searchBody.get("start").asInt());
+
+        Product first = page.products().get(0);
+        assertEquals(9101L, first.id());
+        assertEquals("Synthetic Live Shape Mug", first.title());
+        assertEquals(185_000L, first.price());
+        assertEquals(210_000L, first.primaryPrice());
+        assertNull(first.discount());
+        assertEquals(4.4, first.rating());
+        assertEquals(18, first.reviewCount());
+        assertEquals(6, first.inventory());
+        assertEquals(Boolean.TRUE, first.canAddToCart());
+        assertNull(first.saleable());
+        assertEquals("unknown", first.saleabilityStatus());
+        assertNull(first.showable());
+        assertEquals(Boolean.TRUE, first.available());
+        assertNull(first.published());
+        assertEquals(Boolean.FALSE, first.hasVariation());
+        assertNull(first.hasSelectableVariation());
+        assertEquals("https://example.test/synthetic/9101-medium.jpg", first.imageUrl());
+        assertNull(first.productUrl());
+        assertEquals("Synthetic Live Vendor", first.vendorName());
+        assertEquals(91L, first.vendorId());
+        assertEquals("Synthetic Live Category", first.categoryTitle());
+        assertEquals(2, first.preparationDays());
+        assertEquals(Boolean.TRUE, first.freeShipping());
+        assertNull(first.summary());
+        assertNull(first.description());
+        assertNull(first.variants());
+        assertNull(first.attributes());
+        assertNull(first.attributeGroups());
+        assertFalse(first.detailLoaded());
+
+        Product second = page.products().get(1);
+        assertEquals(9102L, second.id());
+        assertEquals("Synthetic Live Shape Minimal", second.title());
+        assertEquals(99_000L, second.price());
+        assertNull(second.primaryPrice());
+        assertNull(second.rating());
+        assertNull(second.reviewCount());
+        assertEquals(0, second.inventory());
+        assertEquals(Boolean.FALSE, second.canAddToCart());
+        assertNull(second.saleable());
+        assertEquals("unknown", second.saleabilityStatus());
+        assertNull(second.showable());
+        assertEquals(Boolean.FALSE, second.available());
+        assertEquals(Boolean.TRUE, second.hasVariation());
+        assertNull(second.imageUrl());
+        assertEquals("Synthetic Minimal Vendor", second.vendorName());
+        assertEquals(92L, second.vendorId());
+        assertNull(second.categoryTitle());
+        assertEquals(0, second.preparationDays());
+        assertEquals(Boolean.FALSE, second.freeShipping());
+    }
+
+    @Test
+    void searchLiveProductsEnvelopeFailsClosedForMalformedProducts() {
+        respond("GET", "/v2/products", 200, fixture("products_search_fallback.json"));
+        HttpBasalamApi api = api(0, 2000);
+
+        for (String body : List.of(
+                "{\"products\":null}",
+                "{\"products\":\"not-an-array\"}",
+                "{\"products\":{}}",
+                "{\"products\":[null]}",
+                "{\"products\":[123]}",
+                "{\"products\":[{\"id\":0,\"name\":\"invalid id\"}]}",
+                "{\"products\":[{\"id\":1}]}")) {
+            requests.clear();
+            hits.clear();
+            respond("POST", "/v1/products/search", 200, body);
+            BasalamException error = assertThrows(BasalamException.class,
+                    () -> api.searchProductsPage("ماگ", 5, 0));
+            assertEquals(BasalamException.Kind.PARSE, error.kind());
+            assertEquals(1, requests.size());
+            assertFalse(hits.containsKey("/v2/products"));
+            assertFalse(error.getMessage().contains("invalid id"));
+        }
+    }
+
+    @Test
+    void searchLiveProductsEnvelopeParsesValidEntriesAndPrefersTitleOverName() {
+        respond("POST", "/v1/products/search", 200, """
+                {"products":[
+                  {"id":9201,"name":"Name only","price":1000},
+                  {"id":9202,"title":"Title wins","name":"Name ignored","price":2000},
+                  {"id":9203,"title":"List-style title","price":3000},
+                  {"id":0,"name":"Invalid id skipped"},
+                  {"name":"Missing id skipped"},
+                  null
+                ],"meta":{"count":6}}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        List<Product> products = api.searchProducts("ماگ", 5, 0);
+
+        assertEquals(3, products.size());
+        assertEquals(9201L, products.get(0).id());
+        assertEquals("Name only", products.get(0).title());
+        assertEquals(9202L, products.get(1).id());
+        assertEquals("Title wins", products.get(1).title());
+        assertEquals(9203L, products.get(2).id());
+        assertEquals("List-style title", products.get(2).title());
+        assertEquals(1, requests.size());
+        assertFalse(hits.containsKey("/v2/products"));
+    }
+
+    @Test
+    void listResponseStillRequiresDocumentedTitleField() {
+        respond("GET", "/v2/products", 200,
+                "{\"data\":[{\"id\":9301,\"name\":\"List name only\",\"price\":1000}]}");
+        HttpBasalamApi api = api(0, 2000);
+
+        BasalamException error = assertThrows(BasalamException.class,
+                () -> api.listProductsByCursor("فنجان", 5, 302));
+        assertEquals(BasalamException.Kind.PARSE, error.kind());
+        assertFalse(error.getMessage().contains("List name only"));
     }
 
     @Test

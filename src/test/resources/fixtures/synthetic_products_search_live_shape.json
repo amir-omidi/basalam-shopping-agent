@@ -1,0 +1,69 @@
+{
+  "products": [
+    {
+      "id": 9101,
+      "name": "Synthetic Live Shape Mug",
+      "price": 185000,
+      "primaryPrice": 210000,
+      "photo": {
+        "MEDIUM": "https://example.test/synthetic/9101-medium.jpg",
+        "SMALL": "https://example.test/synthetic/9101-small.jpg"
+      },
+      "photos": [],
+      "vendor": {
+        "id": 91,
+        "name": "Synthetic Live Vendor",
+        "identifier": "synthetic-vendor-91",
+        "rating": {"average": 4.2, "count": 5}
+      },
+      "categoryId": 0,
+      "categoryTitle": "Synthetic Live Category",
+      "IsSaleable": true,
+      "IsAvailable": true,
+      "canAddToCart": true,
+      "has_variation": false,
+      "stock": 6,
+      "rating": {
+        "average": 4.4,
+        "count": 18,
+        "signals": {"quality": 0.9}
+      },
+      "preparationDays": 2,
+      "isFreeShipping": true,
+      "status": {"id": 1, "title": "synthetic-status"},
+      "ads": [],
+      "matchType": "synthetic",
+      "_score": 1.0
+    },
+    {
+      "id": 9102,
+      "name": "Synthetic Live Shape Minimal",
+      "price": 99000,
+      "primaryPrice": null,
+      "photo": null,
+      "photos": [],
+      "vendor": {
+        "id": 92,
+        "name": "Synthetic Minimal Vendor"
+      },
+      "categoryId": 0,
+      "categoryTitle": null,
+      "IsSaleable": false,
+      "IsAvailable": false,
+      "canAddToCart": false,
+      "has_variation": true,
+      "stock": 0,
+      "rating": {
+        "average": null,
+        "count": null
+      },
+      "preparationDays": 0,
+      "isFreeShipping": false,
+      "status": {"id": 2, "title": "synthetic-status-2"}
+    }
+  ],
+  "meta": {"count": 2, "took": 1},
+  "metadata": {"source": "synthetic"},
+  "correction": null,
+  "facets": []
+}
