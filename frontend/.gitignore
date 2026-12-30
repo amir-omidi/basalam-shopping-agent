@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Local frontend environment files (never commit secrets)
+.env
+.env.*
+!.env.example
+
+# Logs / editor files
+*.log
+.vscode/
+.DS_Store
