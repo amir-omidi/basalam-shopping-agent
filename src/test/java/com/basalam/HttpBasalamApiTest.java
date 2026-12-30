@@ -200,6 +200,32 @@ class HttpBasalamApiTest {
     }
 
     @Test
+    void searchProductUrlsRequireValidBasalamStorefrontHostAndNeverGuessMissingUrls() {
+        respond("POST", "/v1/products/search", 200, """
+                {"products":[
+                  {"id":7001,"title":"Valid","price":1000,"url":"https://basalam.com/p/7001"},
+                  {"id":7002,"title":"Valid www","price":1000,"url":"https://www.basalam.com/p/7002?variant=2"},
+                  {"id":7003,"title":"Missing url","price":1000},
+                  {"id":7004,"title":"Malformed","price":1000,"url":"not a url"},
+                  {"id":7005,"title":"Untrusted host","price":1000,"url":"https://basalam.com.evil.example/p/7005"},
+                  {"id":7006,"title":"Root only","price":1000,"url":"https://basalam.com/"}
+                ]}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        List<Product> products = api.searchProducts("ماگ", 10, 0);
+
+        assertEquals(6, products.size());
+        assertEquals("https://basalam.com/p/7001", products.get(0).productUrl());
+        assertEquals("https://www.basalam.com/p/7002?variant=2", products.get(1).productUrl());
+        assertNull(products.get(2).productUrl());
+        assertNull(products.get(3).productUrl());
+        assertNull(products.get(4).productUrl());
+        assertNull(products.get(5).productUrl());
+        assertEquals(1, requests.size());
+    }
+
+    @Test
     void searchRejectsInvalidInputsBeforeNetwork() {
         HttpBasalamApi api = api(0, 2000);
 
@@ -349,6 +375,12 @@ class HttpBasalamApiTest {
         assertEquals(18, first.reviewCount());
         assertEquals(6, first.inventory());
         assertEquals(Boolean.TRUE, first.canAddToCart());
+        assertFalse(first.inventoryDetailConfirmed());
+        assertFalse(first.variantStockDetailConfirmed());
+        assertFalse(first.canAddToCartDetailConfirmed());
+        assertFalse(first.showableDetailConfirmed());
+        assertFalse(first.availableDetailConfirmed());
+        assertFalse(first.publishedDetailConfirmed());
         assertNull(first.saleable());
         assertEquals("unknown", first.saleabilityStatus());
         assertNull(first.showable());
@@ -550,6 +582,12 @@ class HttpBasalamApiTest {
         assertEquals(8, first.reviewCount());
         assertEquals(6, first.inventory());
         assertEquals(Boolean.TRUE, first.canAddToCart());
+        assertFalse(first.inventoryDetailConfirmed());
+        assertFalse(first.variantStockDetailConfirmed());
+        assertFalse(first.canAddToCartDetailConfirmed());
+        assertFalse(first.showableDetailConfirmed());
+        assertFalse(first.availableDetailConfirmed());
+        assertFalse(first.publishedDetailConfirmed());
         assertNull(first.saleable());
         assertNull(first.showable());
         assertNull(first.available());
@@ -819,6 +857,17 @@ class HttpBasalamApiTest {
         assertEquals(Boolean.FALSE, p.shippingIllegalIran());
         assertEquals(Boolean.TRUE, p.shippingIllegalSameCity());
         assertTrue(p.detailLoaded());
+        assertTrue(p.variantsDetailConfirmed());
+        assertTrue(p.attributesDetailConfirmed());
+        assertTrue(p.attributeGroupsDetailConfirmed());
+        assertTrue(p.summaryDetailConfirmed());
+        assertTrue(p.descriptionDetailConfirmed());
+        assertTrue(p.inventoryDetailConfirmed());
+        assertTrue(p.variantStockDetailConfirmed());
+        assertTrue(p.canAddToCartDetailConfirmed());
+        assertTrue(p.showableDetailConfirmed());
+        assertTrue(p.availableDetailConfirmed());
+        assertFalse(p.publishedDetailConfirmed());
 
         assertEquals(2, p.variants().size());
         ProductVariant first = p.variants().get(0);
@@ -1016,6 +1065,9 @@ class HttpBasalamApiTest {
         assertNull(search.attributeGroups());
         assertEquals("search summary", search.summary());
         assertEquals("search description", search.description());
+        assertFalse(search.variantsDetailConfirmed());
+        assertFalse(search.summaryDetailConfirmed());
+        assertFalse(search.descriptionDetailConfirmed());
         assertEquals(6000L, search.primaryPrice());
         assertEquals(1000L, search.discount().get("amount").asLong());
 
@@ -1029,6 +1081,7 @@ class HttpBasalamApiTest {
         assertNull(list.saleable());
         assertNull(list.attributes());
         assertNull(list.attributeGroups());
+        assertFalse(list.variantsDetailConfirmed());
     }
 
     @Test
@@ -1200,6 +1253,57 @@ class HttpBasalamApiTest {
 
         assertEquals("List Vendor", merged.vendorName());
         assertEquals("List Category", merged.categoryTitle());
+    }
+
+    @Test
+    void parsedSearchAvailabilityIsNotDetailConfirmedAfterMergeWithSaleabilityOnlyDetail() {
+        respond("POST", "/v1/products/search", 200, """
+                {"products":[{"id":710,"title":"Search availability product","price":150000,
+                  "inventory":5,"can_add_to_cart":true,"is_available":true,"published":true}]}
+                """);
+        respond("GET", "/v1/products/710", 200, """
+                {"id":710,"title":"Search availability product","price":150000,
+                 "is_saleable":true}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        Product search = api.searchProductsPage("synthetic", 1, 0).products().get(0);
+        assertEquals(5, search.inventory());
+        assertEquals(Boolean.TRUE, search.canAddToCart());
+        assertEquals(Boolean.TRUE, search.available());
+        assertEquals(Boolean.TRUE, search.published());
+        assertFalse(search.inventoryDetailConfirmed());
+        assertFalse(search.variantStockDetailConfirmed());
+        assertFalse(search.canAddToCartDetailConfirmed());
+        assertFalse(search.showableDetailConfirmed());
+        assertFalse(search.availableDetailConfirmed());
+        assertFalse(search.publishedDetailConfirmed());
+
+        Product detail = api.getProductDetails(710);
+        assertEquals(Boolean.TRUE, detail.saleable());
+        assertNull(detail.inventory());
+        assertNull(detail.canAddToCart());
+        assertNull(detail.available());
+        assertNull(detail.published());
+        assertFalse(detail.inventoryDetailConfirmed());
+        assertFalse(detail.variantStockDetailConfirmed());
+        assertFalse(detail.canAddToCartDetailConfirmed());
+        assertFalse(detail.showableDetailConfirmed());
+        assertFalse(detail.availableDetailConfirmed());
+        assertFalse(detail.publishedDetailConfirmed());
+
+        Product merged = search.mergeDetail(detail);
+        assertEquals(Boolean.TRUE, merged.saleable());
+        assertEquals(5, merged.inventory());
+        assertEquals(Boolean.TRUE, merged.canAddToCart());
+        assertEquals(Boolean.TRUE, merged.available());
+        assertEquals(Boolean.TRUE, merged.published());
+        assertFalse(merged.inventoryDetailConfirmed());
+        assertFalse(merged.variantStockDetailConfirmed());
+        assertFalse(merged.canAddToCartDetailConfirmed());
+        assertFalse(merged.showableDetailConfirmed());
+        assertFalse(merged.availableDetailConfirmed());
+        assertFalse(merged.publishedDetailConfirmed());
     }
 
     @Test

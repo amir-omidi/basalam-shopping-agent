@@ -777,7 +777,7 @@ class AgentIntelligentSelectionTest {
     }
 
     @Test
-    void fallbackPreservesGenuineTerminalAssistantMessageWhenConfirmedCandidateExists() {
+    void fallbackReplacesTerminalAssistantMessageWithGroundedRecommendationWhenDeadlineExpires() {
         AppConfig config = TestData.config()
                 .softDeadlineMs(1_000)
                 .hardDeadlineMs(10_000)
@@ -813,7 +813,11 @@ class AgentIntelligentSelectionTest {
             assertEquals(AgentState.PRESENT, session.state);
             assertEquals(1, session.recommendations.size());
             assertEquals(24L, session.recommendations.get(0).productId());
-            assertEquals(finalMessage, session.assistantMessage);
+            assertTrue(session.assistantMessage.contains("بهترین نتایج"));
+            assertTrue(session.assistantMessage.contains("کالای تأییدشده"));
+            assertTrue(session.assistantMessage.contains("100,000 ریال"));
+            assertFalse(session.assistantMessage.equals(finalMessage));
+            assertFalse(session.assistantMessage.contains("تومان"));
             assertTrue(session.history.stream().anyMatch(m -> "assistant".equals(m.role())
                     && finalMessage.equals(m.content())));
             assertTrue(session.progress.stream().anyMatch(p -> p.contains("بهترین نتایج")));

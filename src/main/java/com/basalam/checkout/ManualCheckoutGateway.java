@@ -2,6 +2,7 @@ package com.basalam.checkout;
 
 import com.basalam.basalam.BasalamApi;
 import com.basalam.basalam.BasalamException;
+import com.basalam.basalam.ProductUrl;
 import com.basalam.config.AppConfig;
 import com.basalam.model.CustomerOrder;
 import com.basalam.model.Invoice;
@@ -36,8 +37,8 @@ public class ManualCheckoutGateway implements CheckoutGateway {
 
     @Override
     public CheckoutStart beginCheckout(Product product) {
-        String link = product.productUrl();
-        String linkLine = link != null && !link.isBlank()
+        String link = ProductUrl.validateOrNull(product.productUrl());
+        String linkLine = link != null
                 ? "لینک محصول: " + link
                 : "لینک محصول در پاسخ API موجود نبود (شناسه محصول: " + product.id() + ").";
         String instructions = "این محصول را در سایت باسلام به سبد خرید اضافه کنید و سفارش را ثبت کنید، اما پرداخت را انجام ندهید. " +

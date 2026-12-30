@@ -1,5 +1,6 @@
 package com.basalam.model;
 
+import com.basalam.basalam.ProductUrl;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.List;
@@ -42,9 +43,21 @@ public record Product(
         List<ProductVariant> variants,
         List<ProductAttribute> attributes,
         List<ProductAttributeGroup> attributeGroups,
+        boolean variantsDetailConfirmed,
+        boolean attributesDetailConfirmed,
+        boolean attributeGroupsDetailConfirmed,
+        boolean summaryDetailConfirmed,
+        boolean descriptionDetailConfirmed,
+        boolean inventoryDetailConfirmed,
+        boolean variantStockDetailConfirmed,
+        boolean canAddToCartDetailConfirmed,
+        boolean showableDetailConfirmed,
+        boolean availableDetailConfirmed,
+        boolean publishedDetailConfirmed,
         boolean detailLoaded
 ) {
     public Product {
+        productUrl = ProductUrl.validateOrNull(productUrl);
         variants = variants == null ? null : List.copyOf(variants);
         attributes = attributes == null ? null : List.copyOf(attributes);
         attributeGroups = attributeGroups == null ? null : List.copyOf(attributeGroups);
@@ -79,7 +92,11 @@ public record Product(
                 canAddToCart, saleable, null, null, null, null, null, imageUrl, productUrl,
                 vendorName, vendorId, categoryTitle, preparationDays, freeShipping,
                 shippingIllegalIran, shippingIllegalSameCity, summary, null, null,
-                null, null, detailLoaded);
+                null, null, false, false, false, false, false,
+                detailLoaded && inventory != null,
+                detailLoaded && variantStock != null,
+                detailLoaded && canAddToCart != null,
+                false, false, false, detailLoaded);
     }
 
     public boolean isOutOfStock() {
@@ -137,7 +154,8 @@ public record Product(
                 d.rating != null ? d.rating : rating,
                 d.reviewCount != null ? d.reviewCount : reviewCount,
                 d.inventory != null ? d.inventory : inventory,
-                d.variants != null ? d.variantStock : variantStock,
+                d.variants != null ? d.variantStock
+                        : d.variantStock != null ? d.variantStock : variantStock,
                 d.canAddToCart != null ? d.canAddToCart : canAddToCart,
                 d.saleable,
                 d.showable != null ? d.showable : showable,
@@ -159,6 +177,20 @@ public record Product(
                 d.variants != null ? d.variants : variants,
                 d.attributes != null ? d.attributes : attributes,
                 d.attributeGroups != null ? d.attributeGroups : attributeGroups,
+                d.variants != null ? d.variantsDetailConfirmed : variantsDetailConfirmed,
+                d.attributes != null ? d.attributesDetailConfirmed : attributesDetailConfirmed,
+                d.attributeGroups != null ? d.attributeGroupsDetailConfirmed : attributeGroupsDetailConfirmed,
+                d.summary != null ? d.summaryDetailConfirmed : summaryDetailConfirmed,
+                d.description != null ? d.descriptionDetailConfirmed : descriptionDetailConfirmed,
+                d.inventory != null ? d.inventoryDetailConfirmed : inventoryDetailConfirmed,
+                d.variants != null
+                        ? (d.variantStock != null && d.variantStockDetailConfirmed)
+                        : d.variantStock != null ? d.variantStockDetailConfirmed
+                        : variantStockDetailConfirmed,
+                d.canAddToCart != null ? d.canAddToCartDetailConfirmed : canAddToCartDetailConfirmed,
+                d.showable != null ? d.showableDetailConfirmed : showableDetailConfirmed,
+                d.available != null ? d.availableDetailConfirmed : availableDetailConfirmed,
+                d.published != null ? d.publishedDetailConfirmed : publishedDetailConfirmed,
                 true
         );
     }
@@ -198,6 +230,17 @@ public record Product(
         private List<ProductVariant> variants;
         private List<ProductAttribute> attributes;
         private List<ProductAttributeGroup> attributeGroups;
+        private Boolean variantsDetailConfirmed;
+        private Boolean attributesDetailConfirmed;
+        private Boolean attributeGroupsDetailConfirmed;
+        private Boolean summaryDetailConfirmed;
+        private Boolean descriptionDetailConfirmed;
+        private Boolean inventoryDetailConfirmed;
+        private Boolean variantStockDetailConfirmed;
+        private Boolean canAddToCartDetailConfirmed;
+        private Boolean showableDetailConfirmed;
+        private Boolean availableDetailConfirmed;
+        private Boolean publishedDetailConfirmed;
         private boolean detailLoaded;
 
         public Builder id(long v) { this.id = v; return this; }
@@ -230,15 +273,53 @@ public record Product(
         public Builder variants(List<ProductVariant> v) { this.variants = v; return this; }
         public Builder attributes(List<ProductAttribute> v) { this.attributes = v; return this; }
         public Builder attributeGroups(List<ProductAttributeGroup> v) { this.attributeGroups = v; return this; }
+        public Builder variantsDetailConfirmed(boolean v) { this.variantsDetailConfirmed = v; return this; }
+        public Builder attributesDetailConfirmed(boolean v) { this.attributesDetailConfirmed = v; return this; }
+        public Builder attributeGroupsDetailConfirmed(boolean v) { this.attributeGroupsDetailConfirmed = v; return this; }
+        public Builder summaryDetailConfirmed(boolean v) { this.summaryDetailConfirmed = v; return this; }
+        public Builder descriptionDetailConfirmed(boolean v) { this.descriptionDetailConfirmed = v; return this; }
+        public Builder inventoryDetailConfirmed(boolean v) { this.inventoryDetailConfirmed = v; return this; }
+        public Builder variantStockDetailConfirmed(boolean v) { this.variantStockDetailConfirmed = v; return this; }
+        public Builder canAddToCartDetailConfirmed(boolean v) { this.canAddToCartDetailConfirmed = v; return this; }
+        public Builder showableDetailConfirmed(boolean v) { this.showableDetailConfirmed = v; return this; }
+        public Builder availableDetailConfirmed(boolean v) { this.availableDetailConfirmed = v; return this; }
+        public Builder publishedDetailConfirmed(boolean v) { this.publishedDetailConfirmed = v; return this; }
         public Builder detailLoaded(boolean v) { this.detailLoaded = v; return this; }
 
         public Product build() {
+            boolean variantsConfirmed = variantsDetailConfirmed != null
+                    ? variantsDetailConfirmed : detailLoaded && variants != null;
+            boolean attributesConfirmed = attributesDetailConfirmed != null
+                    ? attributesDetailConfirmed : detailLoaded && attributes != null;
+            boolean groupsConfirmed = attributeGroupsDetailConfirmed != null
+                    ? attributeGroupsDetailConfirmed : detailLoaded && attributeGroups != null;
+            boolean summaryConfirmed = summaryDetailConfirmed != null
+                    ? summaryDetailConfirmed : detailLoaded && summary != null;
+            boolean descriptionConfirmed = descriptionDetailConfirmed != null
+                    ? descriptionDetailConfirmed : detailLoaded && description != null;
+            boolean inventoryConfirmed = inventoryDetailConfirmed != null
+                    ? inventoryDetailConfirmed : detailLoaded && inventory != null;
+            boolean variantStockConfirmed = variantStockDetailConfirmed != null
+                    ? variantStockDetailConfirmed : detailLoaded && variantStock != null;
+            boolean canAddToCartConfirmed = canAddToCartDetailConfirmed != null
+                    ? canAddToCartDetailConfirmed : detailLoaded && canAddToCart != null;
+            boolean showableConfirmed = showableDetailConfirmed != null
+                    ? showableDetailConfirmed : detailLoaded && showable != null;
+            boolean availableConfirmed = availableDetailConfirmed != null
+                    ? availableDetailConfirmed : detailLoaded && available != null;
+            boolean publishedConfirmed = publishedDetailConfirmed != null
+                    ? publishedDetailConfirmed : detailLoaded && published != null;
             return new Product(id, title, price, primaryPrice, discount, rating, reviewCount,
                     inventory, variantStock, canAddToCart, saleable, showable, available,
                     published, hasVariation, hasSelectableVariation, imageUrl, productUrl,
                     vendorName, vendorId, categoryTitle, preparationDays, freeShipping,
                     shippingIllegalIran, shippingIllegalSameCity, summary, description,
-                    variants, attributes, attributeGroups, detailLoaded);
+                    variants, attributes, attributeGroups,
+                    variantsConfirmed, attributesConfirmed, groupsConfirmed,
+                    summaryConfirmed, descriptionConfirmed,
+                    inventoryConfirmed, variantStockConfirmed, canAddToCartConfirmed,
+                    showableConfirmed, availableConfirmed, publishedConfirmed,
+                    detailLoaded);
         }
     }
 }

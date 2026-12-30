@@ -1,5 +1,6 @@
 package com.basalam.checkout;
 
+import com.basalam.basalam.ProductUrl;
 import com.basalam.model.Invoice;
 import com.basalam.model.InvoiceItem;
 import com.basalam.model.Product;
@@ -22,7 +23,7 @@ public class MockCheckoutGateway implements CheckoutGateway {
 
     @Override
     public CheckoutStart beginCheckout(Product product) {
-        String link = product.productUrl();
+        String link = ProductUrl.validateOrNull(product.productUrl());
         String instructions = "حالت نمایشی فعال است. محصول انتخاب شد و سبد خرید، سفارش و پرداخت کیف پول به‌صورت شبیه‌سازی‌شده انجام می‌شود؛ هیچ درخواست نوشتنی به باسلام ارسال نمی‌شود.";
         return new CheckoutStart(instructions, link);
     }

@@ -719,13 +719,22 @@ public class HttpBasalamApi implements BasalamApi {
         // keep it unknown (null) even if an undocumented payload happens to include it.
         boolean listSource = source == ProductSource.LIST;
         boolean detailSource = source == ProductSource.DETAIL;
+        List<ProductAttribute> attributes = detailSource ? parseAttributes(node.path("attributes")) : null;
+        List<ProductAttributeGroup> attributeGroups = detailSource ? parseAttributeGroups(node.path("attribute_groups")) : null;
         Boolean saleable = detailSource ? boolField(node, "is_saleable") : null;
         Long primaryPrice = firstLong(node, "primary_price", "primaryPrice");
+        String summary = trim(textOrNull(node, "summary"), 500);
+        String description = trim(textOrNull(node, "description"), 2000);
         String vendorName = firstTextOrNull(vendor, "title", "name");
         String categoryTitle = textOrNull(category, "title");
         if (categoryTitle == null) {
             categoryTitle = textOrNull(node, "categoryTitle");
         }
+        Integer inventory = firstIntOrNull(node, "inventory", "stock");
+        Boolean canAddToCart = firstBool(node, "can_add_to_cart", "canAddToCart");
+        Boolean showable = listSource ? null : firstBool(node, "is_showable", "IsShowable");
+        Boolean available = listSource ? null : firstBool(node, "is_available", "IsAvailable");
+        Boolean published = detailSource ? null : boolField(node, "published");
         return Product.builder()
                 .id(id)
                 .title(title)
@@ -734,17 +743,17 @@ public class HttpBasalamApi implements BasalamApi {
                 .discount(discountField(node))
                 .rating(ratingValue(node))
                 .reviewCount(reviewCountValue(node))
-                .inventory(firstIntOrNull(node, "inventory", "stock"))
+                .inventory(inventory)
                 .variantStock(variantStock)
-                .canAddToCart(firstBool(node, "can_add_to_cart", "canAddToCart"))
+                .canAddToCart(canAddToCart)
                 .saleable(saleable)
-                .showable(listSource ? null : firstBool(node, "is_showable", "IsShowable"))
-                .available(listSource ? null : firstBool(node, "is_available", "IsAvailable"))
-                .published(detailSource ? null : boolField(node, "published"))
+                .showable(showable)
+                .available(available)
+                .published(published)
                 .hasVariation(detailSource ? null : firstBool(node, "has_variation", "hasVariation"))
                 .hasSelectableVariation(listSource ? null : firstBool(node, "has_selectable_variation", "hasSelectableVariation"))
                 .imageUrl(photoUrl(node))
-                .productUrl(textOrNull(node, "url"))
+                .productUrl(ProductUrl.validateOrNull(textOrNull(node, "url")))
                 .vendorName(vendorName)
                 .vendorId(longFieldOrNull(vendor, "id"))
                 .categoryTitle(categoryTitle)
@@ -752,11 +761,22 @@ public class HttpBasalamApi implements BasalamApi {
                 .freeShipping(firstBool(node, "is_free_shipping", "isFreeShipping"))
                 .shippingIllegalIran(shippingData.isObject() ? boolField(shippingData, "illegal_for_iran") : null)
                 .shippingIllegalSameCity(shippingData.isObject() ? boolField(shippingData, "illegal_for_same_city") : null)
-                .summary(trim(textOrNull(node, "summary"), 500))
-                .description(trim(textOrNull(node, "description"), 2000))
+                .summary(summary)
+                .description(description)
                 .variants(variants)
-                .attributes(detailSource ? parseAttributes(node.path("attributes")) : null)
-                .attributeGroups(detailSource ? parseAttributeGroups(node.path("attribute_groups")) : null)
+                .attributes(attributes)
+                .attributeGroups(attributeGroups)
+                .variantsDetailConfirmed(detailSource && variants != null)
+                .attributesDetailConfirmed(detailSource && attributes != null)
+                .attributeGroupsDetailConfirmed(detailSource && attributeGroups != null)
+                .summaryDetailConfirmed(detailSource && summary != null)
+                .descriptionDetailConfirmed(detailSource && description != null)
+                .inventoryDetailConfirmed(detailSource && inventory != null)
+                .variantStockDetailConfirmed(detailSource && variantStock != null)
+                .canAddToCartDetailConfirmed(detailSource && canAddToCart != null)
+                .showableDetailConfirmed(detailSource && showable != null)
+                .availableDetailConfirmed(detailSource && available != null)
+                .publishedDetailConfirmed(detailSource && published != null)
                 .detailLoaded(detailSource)
                 .build();
     }
@@ -950,6 +970,17 @@ public class HttpBasalamApi implements BasalamApi {
                 .shippingIllegalSameCity(p.shippingIllegalSameCity()).summary(p.summary())
                 .description(p.description()).variants(p.variants())
                 .attributes(p.attributes()).attributeGroups(p.attributeGroups())
+                .variantsDetailConfirmed(p.variantsDetailConfirmed())
+                .attributesDetailConfirmed(p.attributesDetailConfirmed())
+                .attributeGroupsDetailConfirmed(p.attributeGroupsDetailConfirmed())
+                .summaryDetailConfirmed(p.summaryDetailConfirmed())
+                .descriptionDetailConfirmed(p.descriptionDetailConfirmed())
+                .inventoryDetailConfirmed(p.inventoryDetailConfirmed())
+                .variantStockDetailConfirmed(p.variantStockDetailConfirmed())
+                .canAddToCartDetailConfirmed(p.canAddToCartDetailConfirmed())
+                .showableDetailConfirmed(p.showableDetailConfirmed())
+                .availableDetailConfirmed(p.availableDetailConfirmed())
+                .publishedDetailConfirmed(p.publishedDetailConfirmed())
                 .detailLoaded(p.detailLoaded()).build();
     }
 

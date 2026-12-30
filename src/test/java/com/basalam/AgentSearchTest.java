@@ -520,7 +520,9 @@ class AgentSearchTest {
 
         assertNotNull(toolResult.get());
         JsonNode json = Json.parse(toolResult.get());
-        assertEquals("TOMAN", json.get("price_unit").asText());
+        assertEquals("RIAL", json.get("price_unit").asText());
+        assertEquals("IRR", json.get("currency").asText());
+        assertEquals("ریال", json.get("currency_label").asText());
         assertEquals(100, json.get("seen_unique").asInt());
         assertTrue(json.get("returned").asInt() <= 20);
         assertTrue(json.get("returned").asInt() > 0);

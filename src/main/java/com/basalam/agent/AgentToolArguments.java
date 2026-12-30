@@ -142,7 +142,7 @@ public final class AgentToolArguments {
         if (node == null || !node.isTextual() || node.asText().isBlank()) {
             throw new IllegalArgumentException("each recommendation needs a one-line reason (max 300 chars)");
         }
-        String reason = node.asText().strip();
+        String reason = normalizeSingleLine(node.asText());
         if (reason.length() > 300) {
             throw new IllegalArgumentException("each recommendation needs a one-line reason (max 300 chars)");
         }
@@ -150,6 +150,27 @@ public final class AgentToolArguments {
             throw new IllegalArgumentException("recommendation reason must be in Persian");
         }
         return reason;
+    }
+
+    private static String normalizeSingleLine(String text) {
+        if (text == null) return "";
+        StringBuilder out = new StringBuilder();
+        boolean pendingSpace = false;
+        int i = 0;
+        while (i < text.length()) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp) || Character.isISOControl(cp)) {
+                if (out.length() > 0) pendingSpace = true;
+                continue;
+            }
+            if (pendingSpace) {
+                out.append(' ');
+                pendingSpace = false;
+            }
+            out.appendCodePoint(cp);
+        }
+        return out.toString();
     }
 
     private static String requiredString(ObjectNode args, String field, int maxLen) {

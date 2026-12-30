@@ -128,6 +128,7 @@ class WebServerTest {
                 "mock banner must be visible immediately in mock mode");
         assertTrue(html.contains("textContent"));
         assertTrue(html.contains("safeUrl"));
+        assertTrue(html.contains("safeProductUrl"));
         // Dynamic API/LLM text is never embedded into the static HTML.
         assertFalse(html.contains("<script>alert('x')</script>"));
         assertEquals("nosniff", res.headers().firstValue("X-Content-Type-Options").orElse(""));
@@ -148,7 +149,9 @@ class WebServerTest {
         assertEquals(1, presented.get("recommendations").size());
         // The raw seller/LLM strings are returned as JSON data (the browser inserts them with textContent).
         assertEquals("<script>alert('x')</script> هدیه", presented.get("recommendations").get(0).get("title").asText());
-        assertTrue(presented.get("recommendations").get(0).get("reason").asText().contains("<img"));
+        String reason = presented.get("recommendations").get(0).get("reason").asText();
+        assertFalse(reason.contains("<img"), "markup reason must be rejected and replaced");
+        assertTrue(reason.contains("ریال"), "rejected reason must use the grounded rial fallback");
 
         HttpResponse<String> reply = post("/api/reply", Map.of("sessionId", sessionId, "text", "پاسخ اضافه"));
         assertEquals(409, reply.statusCode());

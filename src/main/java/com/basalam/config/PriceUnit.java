@@ -5,8 +5,9 @@ import java.util.Locale;
 import java.util.OptionalLong;
 
 /**
- * Basalam does not document the currency unit of product, order and wallet amounts.
- * Set BASALAM_PRICE_UNIT=RIAL or TOMAN only after confirming it (Phase 0).
+ * Basalam product prices are raw Iranian rial integers. RIAL formatting preserves the raw
+ * number and labels it ریال; no Toman conversion is applied when presenting recommendations.
+ * The legacy UNKNOWN setting is upgraded to RIAL by AppConfig.
  */
 public enum PriceUnit {
     RIAL("ریال", 10),

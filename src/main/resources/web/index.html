@@ -331,6 +331,22 @@
     return null;
   }
 
+  function safeProductUrl(value) {
+    if (!value || typeof value !== "string") return null;
+    if (/[\s\u0000-\u001f\u007f]/.test(value)) return null;
+    try {
+      const u = new URL(value);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      if (u.username || u.password) return null;
+      if (u.port) return null;
+      const host = u.hostname.toLowerCase();
+      if (host !== "basalam.com" && host !== "www.basalam.com") return null;
+      if (!u.pathname || u.pathname === "/") return null;
+      return u.href;
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+
   function clear(node) {
     while (node.firstChild) node.removeChild(node.firstChild);
   }
@@ -466,7 +482,7 @@
       body.appendChild(el("div", "reason", rec.reason || ""));
 
       const actions = el("div", "actions");
-      const productUrl = safeUrl(rec.productUrl);
+      const productUrl = safeProductUrl(rec.productUrl);
       if (productUrl) {
         const a = document.createElement("a");
         a.href = productUrl;
@@ -525,7 +541,7 @@
 
     const linkRow = $("productLinkRow");
     clear(linkRow);
-    const productLink = safeUrl(checkout.productLink);
+    const productLink = safeProductUrl(checkout.productLink);
     linkRow.hidden = !productLink;
     if (productLink) {
       const a = document.createElement("a");

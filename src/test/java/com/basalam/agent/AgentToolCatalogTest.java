@@ -134,6 +134,12 @@ class AgentToolCatalogTest {
         assertEquals("مناسب", recommend.products().get(0).reason());
         assertEquals(2, recommend.products().get(1).productId());
         assertEquals("خوب", recommend.products().get(1).reason());
+
+        Recommend multiline = assertInstanceOf(Recommend.class,
+                AgentToolArguments.validate("recommend",
+                        "{\"products\":[{\"product_id\":3,\"reason\":\"مناسب\\r\\nخوب\"}]}", config));
+        assertEquals("مناسب خوب", multiline.products().get(0).reason());
+        assertFalse(multiline.products().get(0).reason().contains("\n"));
     }
 
     @Test

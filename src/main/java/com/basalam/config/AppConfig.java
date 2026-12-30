@@ -135,7 +135,7 @@ public final class AppConfig {
                 .llmModel(llmModel)
                 .enableRealPayment(boolEnv(vars, "ENABLE_REAL_PAYMENT", false))
                 .maxPaymentAmountToman(longEnv(vars, "MAX_PAYMENT_AMOUNT", 0))
-                .priceUnit(PriceUnit.parse(value(vars, "BASALAM_PRICE_UNIT", "UNKNOWN")))
+                .priceUnit(effectivePriceUnit(value(vars, "BASALAM_PRICE_UNIT", "RIAL")))
                 .checkoutMode(value(vars, "CHECKOUT_MODE", "manual").trim().toLowerCase(Locale.ROOT))
                 .payDriver(value(vars, "BASALAM_PAY_DRIVER", "").trim())
                 .paymentCallback(value(vars, "BASALAM_PAYMENT_CALLBACK", "").trim())
@@ -288,6 +288,15 @@ public final class AppConfig {
         return v.trim().equalsIgnoreCase("true") || v.trim().equals("1");
     }
 
+    private static PriceUnit effectivePriceUnit(String configured) {
+        // Basalam product prices are raw Iranian rial integers. The legacy UNKNOWN default and
+        // unrecognized values are upgraded to RIAL so the raw API number is displayed as-is
+        // without any /10 conversion. An explicit legacy TOMAN setting remains supported for
+        // configuration compatibility, but product-facing displays always state rial.
+        PriceUnit parsed = PriceUnit.parse(configured);
+        return parsed == PriceUnit.UNKNOWN ? PriceUnit.RIAL : parsed;
+    }
+
     private static int intEnv(Map<String, String> env, String name, int fallback) {
         String v = env.get(name);
         if (v == null || v.isBlank()) return fallback;
@@ -337,7 +346,7 @@ public final class AppConfig {
         private String llmModel = "";
         private boolean enableRealPayment = false;
         private long maxPaymentAmountToman = 0;
-        private PriceUnit priceUnit = PriceUnit.UNKNOWN;
+        private PriceUnit priceUnit = PriceUnit.RIAL;
         private String checkoutMode = "manual";
         private String payDriver = "";
         private String paymentCallback = "";

@@ -441,6 +441,80 @@ class ProductModelTest {
     }
 
     @Test
+    void mergeDetailTracksDetailProvenanceAndNeverUpgradesListOnlyFields() {
+        Product list = Product.builder().id(1L).title("List")
+                .summary("list summary").description("list description")
+                .inventory(5).variantStock(2).canAddToCart(true)
+                .showable(true).available(true).published(true)
+                .variants(List.of(new ProductVariant(10L, 2, 1000L, null, "LIST", null, List.of())))
+                .attributes(List.of(new ProductAttribute("جنس", "لیست")))
+                .attributeGroups(List.of(new ProductAttributeGroup("گروه", List.of(new ProductAttribute("k", "v")))))
+                .detailLoaded(false).build();
+        assertFalse(list.variantsDetailConfirmed());
+        assertFalse(list.attributesDetailConfirmed());
+        assertFalse(list.attributeGroupsDetailConfirmed());
+        assertFalse(list.summaryDetailConfirmed());
+        assertFalse(list.descriptionDetailConfirmed());
+        assertFalse(list.inventoryDetailConfirmed());
+        assertFalse(list.variantStockDetailConfirmed());
+        assertFalse(list.canAddToCartDetailConfirmed());
+        assertFalse(list.showableDetailConfirmed());
+        assertFalse(list.availableDetailConfirmed());
+        assertFalse(list.publishedDetailConfirmed());
+
+        Product mergedWithoutFields = list.mergeDetail(Product.builder()
+                .id(1L).title("Detail").saleable(true).detailLoaded(true).build());
+        assertEquals(list.variants(), mergedWithoutFields.variants());
+        assertEquals(list.attributes(), mergedWithoutFields.attributes());
+        assertEquals(list.attributeGroups(), mergedWithoutFields.attributeGroups());
+        assertEquals("list summary", mergedWithoutFields.summary());
+        assertEquals("list description", mergedWithoutFields.description());
+        assertEquals(5, mergedWithoutFields.inventory());
+        assertEquals(2, mergedWithoutFields.variantStock());
+        assertEquals(Boolean.TRUE, mergedWithoutFields.canAddToCart());
+        assertEquals(Boolean.TRUE, mergedWithoutFields.showable());
+        assertEquals(Boolean.TRUE, mergedWithoutFields.available());
+        assertEquals(Boolean.TRUE, mergedWithoutFields.published());
+        assertFalse(mergedWithoutFields.variantsDetailConfirmed());
+        assertFalse(mergedWithoutFields.attributesDetailConfirmed());
+        assertFalse(mergedWithoutFields.attributeGroupsDetailConfirmed());
+        assertFalse(mergedWithoutFields.summaryDetailConfirmed());
+        assertFalse(mergedWithoutFields.descriptionDetailConfirmed());
+        assertFalse(mergedWithoutFields.inventoryDetailConfirmed());
+        assertFalse(mergedWithoutFields.variantStockDetailConfirmed());
+        assertFalse(mergedWithoutFields.canAddToCartDetailConfirmed());
+        assertFalse(mergedWithoutFields.showableDetailConfirmed());
+        assertFalse(mergedWithoutFields.availableDetailConfirmed());
+        assertFalse(mergedWithoutFields.publishedDetailConfirmed());
+
+        Product detail = Product.builder().id(1L).title("Detail")
+                .summary("detail summary").description("detail description")
+                .inventory(4).variantStock(3).canAddToCart(false)
+                .showable(false).available(false).published(true)
+                .variants(List.of(new ProductVariant(20L, 3, 2000L, null, "DETAIL", null, List.of())))
+                .attributes(List.of(new ProductAttribute("جنس", "پنبه")))
+                .attributeGroups(List.of(new ProductAttributeGroup("گروه", List.of(new ProductAttribute("k2", "v2")))))
+                .saleable(true).detailLoaded(true).build();
+        Product mergedDetail = list.mergeDetail(detail);
+        assertTrue(mergedDetail.variantsDetailConfirmed());
+        assertTrue(mergedDetail.attributesDetailConfirmed());
+        assertTrue(mergedDetail.attributeGroupsDetailConfirmed());
+        assertTrue(mergedDetail.summaryDetailConfirmed());
+        assertTrue(mergedDetail.descriptionDetailConfirmed());
+        assertTrue(mergedDetail.inventoryDetailConfirmed());
+        assertTrue(mergedDetail.variantStockDetailConfirmed());
+        assertTrue(mergedDetail.canAddToCartDetailConfirmed());
+        assertTrue(mergedDetail.showableDetailConfirmed());
+        assertTrue(mergedDetail.availableDetailConfirmed());
+        assertTrue(mergedDetail.publishedDetailConfirmed());
+        assertEquals("detail summary", mergedDetail.summary());
+        assertEquals("detail description", mergedDetail.description());
+        assertEquals(4, mergedDetail.inventory());
+        assertEquals(3, mergedDetail.variantStock());
+        assertEquals(20L, mergedDetail.variants().get(0).id());
+    }
+
+    @Test
     void mergeDetailSaleabilityIsDetailAuthoritative() {
         Product list = Product.builder().id(1L).title("List").saleable(true).detailLoaded(false).build();
 
