@@ -182,7 +182,43 @@ public class HttpBasalamApi implements BasalamApi {
         if (parsed == null) {
             throw new BasalamException(BasalamException.Kind.PARSE, "Unrecognized product detail response");
         }
-        return parsed.id() == productId ? parsed : copyWithId(parsed, productId);
+        Product detail = parsed.id() == productId ? parsed : copyWithId(parsed, productId);
+        if (detail.productUrl() == null) {
+            detail = detail.withResolvedProductUrl(resolveProductUrl(productId, token));
+        }
+        return detail;
+    }
+
+    /**
+     * Best-effort internal URL enrichment for an already discovered product. The URL comes only
+     * from the documented {@code GET /v2/products} response; any transport, HTTP, timeout, parse,
+     * empty, or non-matching response leaves the product URL absent without failing the request.
+     */
+    private String resolveProductUrl(long productId, CancellationToken token) {
+        try {
+            String raw = send("GET", "/v2/products", "ids=" + productId, null, true, token);
+            JsonNode root = parseStrict(raw);
+            if (!root.isObject()) {
+                return null;
+            }
+            JsonNode data = root.get("data");
+            if (data == null || !data.isArray()) {
+                return null;
+            }
+            for (JsonNode item : data) {
+                if (item == null || !item.isObject()) {
+                    continue;
+                }
+                Long id = longFieldOrNull(item, "id");
+                if (id == null || id.longValue() != productId) {
+                    continue;
+                }
+                return ProductUrl.validateOrNull(textOrNull(item, "url"));
+            }
+            return null;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     @Override

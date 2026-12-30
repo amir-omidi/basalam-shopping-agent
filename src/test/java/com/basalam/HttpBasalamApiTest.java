@@ -1,8 +1,13 @@
 package com.basalam;
 
+import com.basalam.agent.AgentSession;
+import com.basalam.agent.AgentState;
+import com.basalam.agent.ShoppingAgent;
 import com.basalam.basalam.BasalamException;
 import com.basalam.basalam.HttpBasalamApi;
 import com.basalam.basalam.ProductSearchPage;
+import com.basalam.checkout.PaymentAttemptLog;
+import com.basalam.checkout.PaymentService;
 import com.basalam.config.AppConfig;
 import com.basalam.config.PriceUnit;
 import com.basalam.model.Category;
@@ -14,6 +19,8 @@ import com.basalam.model.ProductAttribute;
 import com.basalam.model.ProductVariant;
 import com.basalam.model.ShippingInfo;
 import com.basalam.model.UserProfile;
+import com.basalam.support.FakeLlmClient;
+import com.basalam.support.RecordingGateway;
 import com.basalam.support.TestData;
 import com.basalam.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -22,11 +29,13 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -43,6 +52,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HttpBasalamApiTest {
+    @TempDir
+    Path tempDir;
     private HttpServer server;
     private final List<Recorded> requests = Collections.synchronizedList(new ArrayList<>());
     private final Map<String, Responder> responders = new ConcurrentHashMap<>();
@@ -1642,5 +1653,231 @@ class HttpBasalamApiTest {
         assertFalse(error.getMessage().contains("fake-token"));
         assertFalse(error.getMessage().contains("Injected"));
         assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void detailUrlEnrichmentUsesAuthoritativeIdsQueryAndPreservesDetailData() {
+        long id = 9001;
+        respond("GET", "/v1/products/" + id, 200,
+                detailJson(id, "Synthetic Enrichment Product", ""));
+        respond("GET", "/v2/products", 200, """
+                {"data":[{"id":9001,"name":"Synthetic Enrichment Product",
+                  "vendor":{"identifier":"synthetic-vendor-9001"},
+                  "url":"https://basalam.com/synthetic-vendor-9001/product/9001"}]}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        Product p = api.getProductDetails(id);
+
+        assertEquals("https://basalam.com/synthetic-vendor-9001/product/9001", p.productUrl());
+        assertEquals(9001L, p.id());
+        assertEquals("Synthetic Enrichment Product", p.title());
+        assertEquals(180_000L, p.price());
+        assertEquals(200_000L, p.primaryPrice());
+        assertEquals(20_000L, p.discount().get("amount").asLong());
+        assertEquals("Synthetic detail summary", p.summary());
+        assertEquals("Synthetic detail description", p.description());
+        assertEquals("https://example.test/synthetic/9001-md.jpg", p.imageUrl());
+        assertEquals("Synthetic Vendor", p.vendorName());
+        assertEquals(30L, p.vendorId());
+        assertEquals("Synthetic Category", p.categoryTitle());
+        assertEquals(4.7, p.rating());
+        assertEquals(21, p.reviewCount());
+        assertEquals(9, p.inventory());
+        assertEquals(4, p.variantStock());
+        assertEquals(Boolean.TRUE, p.canAddToCart());
+        assertEquals(Boolean.TRUE, p.saleable());
+        assertEquals(Boolean.FALSE, p.showable());
+        assertEquals(Boolean.TRUE, p.available());
+        assertNull(p.published());
+        assertEquals(1, p.attributes().size());
+        assertEquals(1, p.attributeGroups().size());
+        assertEquals(1, p.variants().size());
+        assertEquals(501L, p.variants().get(0).id());
+        assertTrue(p.detailLoaded());
+        assertTrue(p.variantsDetailConfirmed());
+        assertTrue(p.attributesDetailConfirmed());
+        assertTrue(p.attributeGroupsDetailConfirmed());
+        assertTrue(p.summaryDetailConfirmed());
+        assertTrue(p.descriptionDetailConfirmed());
+        assertTrue(p.inventoryDetailConfirmed());
+        assertTrue(p.variantStockDetailConfirmed());
+        assertTrue(p.canAddToCartDetailConfirmed());
+        assertTrue(p.showableDetailConfirmed());
+        assertTrue(p.availableDetailConfirmed());
+        assertFalse(p.publishedDetailConfirmed());
+
+        assertEquals(1, hits.get("/v1/products/" + id).get());
+        assertEquals(1, hits.get("/v2/products").get());
+        Recorded enrichment = requests.stream()
+                .filter(r -> r.path().equals("/v2/products"))
+                .findFirst().orElseThrow();
+        assertEquals("GET", enrichment.method());
+        assertEquals("ids=9001", enrichment.query());
+        assertEquals("Bearer test-token-not-real", enrichment.auth());
+        assertEquals("application/json", enrichment.accept());
+    }
+
+    @Test
+    void detailUrlEnrichmentLeavesUrlAbsentForEmptyMissingNullInvalidAndUnmatchedResponses() {
+        long id = 9101;
+        respond("GET", "/v1/products/" + id, 200,
+                detailJson(id, "Synthetic Enrichment Product", ""));
+        List<String> bodies = List.of(
+                "{\"data\":[{\"id\":9101,\"name\":\"Synthetic Enrichment Product\"}]}",
+                "{\"data\":[{\"id\":9101,\"url\":null}]}",
+                "{\"data\":[]}",
+                "{\"data\":[{\"id\":9999,\"url\":\"https://basalam.com/other-vendor/product/9999\"}]}",
+                "{\"data\":[{\"url\":\"https://basalam.com/synthetic-vendor-9101/product/9101\"}]}",
+                "{\"data\":[{\"id\":9101,\"url\":\"https://evil.example/synthetic-vendor-9101/product/9101\"}]}",
+                "{\"data\":[{\"id\":9101,\"url\":\"https://basalam.com/synthetic-vendor-9101/product/9101\",}]}",
+                "{\"unexpected\":\"shape\"}",
+                "[]"
+        );
+
+        for (String body : bodies) {
+            respond("GET", "/v2/products", 200, body);
+            Product p = api(0, 2000).getProductDetails(id);
+
+            assertNull(p.productUrl(), "unexpected URL for enrichment body: " + body);
+            assertFalse(Json.write(p).contains("https://basalam.com"),
+                    "product must not fabricate a URL for enrichment body: " + body);
+            assertEquals(9101L, p.id());
+            assertEquals("Synthetic Enrichment Product", p.title());
+            assertEquals(9, p.inventory());
+            assertEquals(Boolean.TRUE, p.saleable());
+            assertTrue(p.detailLoaded());
+            assertTrue(p.inventoryDetailConfirmed());
+            assertTrue(p.variantsDetailConfirmed());
+            assertTrue(p.attributesDetailConfirmed());
+        }
+    }
+
+    @Test
+    void detailUrlEnrichmentHttpFailureAndTimeoutKeepOriginalDetailNonFatal() {
+        long id = 9201;
+        respond("GET", "/v1/products/" + id, 200,
+                detailJson(id, "Synthetic Timeout Product", ""));
+
+        for (int status : List.of(404, 500, 503)) {
+            respond("GET", "/v2/products", status, "{\"detail\":\"failure\"}");
+            Product p = api(0, 100).getProductDetails(id);
+
+            assertNull(p.productUrl(), "HTTP " + status + " must not fabricate a URL");
+            assertEquals(9201L, p.id());
+            assertEquals("Synthetic Timeout Product", p.title());
+            assertEquals(9, p.inventory());
+            assertEquals(Boolean.TRUE, p.saleable());
+            assertTrue(p.detailLoaded());
+        }
+
+        responders.put("GET /v2/products", (ex, body) -> new Response(200, """
+                {"data":[{"id":9201,"url":"https://basalam.com/late-vendor/product/9201"}]}
+                """, 1000));
+        Product timedOut = api(0, 500).getProductDetails(id);
+        assertNull(timedOut.productUrl(), "timeout must not fabricate a URL");
+        assertEquals(9201L, timedOut.id());
+        assertEquals("Synthetic Timeout Product", timedOut.title());
+        assertEquals(9, timedOut.inventory());
+        assertEquals(Boolean.TRUE, timedOut.saleable());
+        assertTrue(timedOut.detailLoaded());
+        assertTrue(timedOut.variantsDetailConfirmed());
+    }
+
+    @Test
+    void detailUrlEnrichmentPreservesExistingValidUrlWithoutExtraRequest() {
+        long id = 9301;
+        respond("GET", "/v1/products/" + id, 200,
+                detailJson(id, "Existing URL Product",
+                        "\"url\":\"https://basalam.com/existing-vendor/product/9301\","));
+        respond("GET", "/v2/products", 200, """
+                {"data":[{"id":9301,"url":"https://basalam.com/other-vendor/product/9301"}]}
+                """);
+        HttpBasalamApi api = api(0, 2000);
+
+        Product p = api.getProductDetails(id);
+
+        assertEquals("https://basalam.com/existing-vendor/product/9301", p.productUrl());
+        assertEquals(1, hits.get("/v1/products/" + id).get());
+        assertFalse(hits.containsKey("/v2/products"),
+                "existing valid URL must not trigger an enrichment request");
+    }
+
+    @Test
+    void enrichmentFailureDoesNotPreventOfflineRecommendationOrFabricateLink() {
+        respond("POST", "/v1/products/search", 200, """
+                {"products":[{"id":9501,"name":"Synthetic Fallback Product","price":120000,
+                  "photo":"https://example.test/9501.jpg",
+                  "vendor":{"id":95,"title":"Synthetic Vendor"},
+                  "is_saleable":true,"inventory":3}]}
+                """);
+        respond("GET", "/v1/products/9501", 200, """
+                {"id":9501,"title":"Synthetic Fallback Product","price":120000,
+                 "photo":"https://example.test/9501.jpg",
+                 "vendor":{"id":95,"title":"Synthetic Vendor"},
+                 "category":{"id":9,"title":"Synthetic Category"},
+                 "is_saleable":true,"is_showable":true,"is_available":true,
+                 "can_add_to_cart":true,"inventory":3,
+                 "has_selectable_variation":false,"variants":[]}
+                """);
+        respond("GET", "/v2/products", 500, "{\"detail\":\"enrichment failed\"}");
+        AppConfig config = TestData.config()
+                .basalamBaseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+                .basalamToken("test-token-not-real")
+                .priceUnit(PriceUnit.RIAL)
+                .httpMaxRetries(0)
+                .httpRequestTimeoutMs(2000)
+                .build();
+        HttpBasalamApi api = new HttpBasalamApi(config);
+        FakeLlmClient llm = new FakeLlmClient((req, idx) -> switch (idx) {
+            case 0 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("s1", "search_products", FakeLlmClient.args("q", "محصول")));
+            case 1 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("d1", "get_product_details", FakeLlmClient.args("product_id", 9501L)));
+            case 2 -> FakeLlmClient.toolCalls(10, 5,
+                    FakeLlmClient.call("r1", "recommend", FakeLlmClient.args("products", List.of(
+                            Map.of("product_id", 9501L, "reason", "گزینه مناسب")))));
+            default -> FakeLlmClient.text("");
+        });
+        RecordingGateway gateway = new RecordingGateway(true);
+        PaymentService paymentService = new PaymentService(config, gateway,
+                new PaymentAttemptLog(tempDir.resolve("attempts-" + System.nanoTime() + ".log")));
+
+        try (ShoppingAgent agent = new ShoppingAgent(config, llm, api, gateway, paymentService)) {
+            AgentSession session = agent.newSession();
+            agent.startNewRequest(session, "یه محصول مناسب می‌خوام");
+
+            assertEquals(AgentState.PRESENT, session.state,
+                    "state=" + session.state + " msg=" + session.assistantMessage);
+            assertEquals(1, session.recommendations.size());
+            assertEquals(9501L, session.recommendations.get(0).productId());
+            assertNull(session.candidates.get(9501L).productUrl());
+            assertTrue(session.assistantMessage.contains("لینک مستقیم: در داده‌های فعلی در دسترس نیست"));
+            assertTrue(session.assistantMessage.contains("Synthetic Fallback Product"));
+            assertEquals(1, hits.get("/v2/products").get());
+        }
+    }
+
+    private static String detailJson(long id, String title, String urlJsonField) {
+        return """
+                {"id":%d,"title":"%s",%s
+                 "summary":"Synthetic detail summary","description":"Synthetic detail description",
+                 "price":180000,"primary_price":200000,
+                 "discount":{"amount":20000,"percent":10,"label":"synthetic-detail"},
+                 "photo":{"id":3,"original":"https://example.test/synthetic/%d-original.jpg",
+                   "md":"https://example.test/synthetic/%d-md.jpg"},
+                 "vendor":{"id":30,"identifier":"synthetic-vendor-%d","title":"Synthetic Vendor"},
+                 "category":{"id":7,"title":"Synthetic Category"},
+                 "is_saleable":true,"is_showable":false,"is_available":true,
+                 "can_add_to_cart":true,"inventory":9,
+                 "has_selectable_variation":true,"is_free_shipping":false,
+                 "shipping_data":{"illegal_for_iran":false,"illegal_for_same_city":true},
+                 "rating":4.7,"review_count":21,"preparation_day":3,
+                 "attributes":[{"id":11,"key":"جنس","value":"پنبه"}],
+                 "attribute_groups":[{"title":"مشخصات","attributes":[
+                   {"id":21,"title":"سایز","value":"بزرگ"}]}],
+                 "variants":[{"id":501,"stock":4,"price":175000,"primary_price":195000,
+                   "sku":"SYN-%d-A","discount":{"amount":20000},"properties":[]}]}
+                """.formatted(id, title, urlJsonField, id, id, id, id);
     }
 }

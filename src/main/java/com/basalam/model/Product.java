@@ -195,6 +195,62 @@ public record Product(
         );
     }
 
+    /**
+     * Returns a copy carrying an authoritative resolved product URL only when this product has no
+     * valid URL yet. Missing/invalid candidates and products with an existing valid URL are
+     * returned unchanged. Every other field and detail-provenance flag is preserved exactly.
+     */
+    public Product withResolvedProductUrl(String resolvedUrl) {
+        String validated = ProductUrl.validateOrNull(resolvedUrl);
+        if (validated == null || productUrl != null) {
+            return this;
+        }
+        return new Product(
+                id,
+                title,
+                price,
+                primaryPrice,
+                discount,
+                rating,
+                reviewCount,
+                inventory,
+                variantStock,
+                canAddToCart,
+                saleable,
+                showable,
+                available,
+                published,
+                hasVariation,
+                hasSelectableVariation,
+                imageUrl,
+                validated,
+                vendorName,
+                vendorId,
+                categoryTitle,
+                preparationDays,
+                freeShipping,
+                shippingIllegalIran,
+                shippingIllegalSameCity,
+                summary,
+                description,
+                variants,
+                attributes,
+                attributeGroups,
+                variantsDetailConfirmed,
+                attributesDetailConfirmed,
+                attributeGroupsDetailConfirmed,
+                summaryDetailConfirmed,
+                descriptionDetailConfirmed,
+                inventoryDetailConfirmed,
+                variantStockDetailConfirmed,
+                canAddToCartDetailConfirmed,
+                showableDetailConfirmed,
+                availableDetailConfirmed,
+                publishedDetailConfirmed,
+                detailLoaded
+        );
+    }
+
     public static Builder builder() {
         return new Builder();
     }

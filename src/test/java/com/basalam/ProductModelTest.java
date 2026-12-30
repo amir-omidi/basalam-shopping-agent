@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -592,5 +593,126 @@ class ProductModelTest {
         ProductAttribute withUnit = new ProductAttribute("وزن", "500", "گرم");
         assertEquals("گرم", withUnit.unit());
         assertEquals(withoutUnit, new ProductAttribute("key", "value", null));
+    }
+
+    @Test
+    void withResolvedProductUrlAddsUrlAndPreservesEveryFieldAndProvenanceFlag() {
+        List<ProductVariant> variants = List.of(new ProductVariant(
+                10L, 3, 100_000L, 120_000L, "SKU-42",
+                Json.parse("{\"amount\":1000}"), List.of()));
+        List<ProductAttribute> attributes = List.of(new ProductAttribute("جنس", "پنبه", "نوع"));
+        List<ProductAttributeGroup> groups = List.of(new ProductAttributeGroup(
+                "مشخصات", List.of(new ProductAttribute("سایز", "بزرگ"))));
+        JsonNode discount = Json.parse("{\"amount\":5000}");
+
+        Product original = Product.builder()
+                .id(42L)
+                .title("Original title")
+                .price(95_000L)
+                .primaryPrice(100_000L)
+                .discount(discount)
+                .rating(4.5)
+                .reviewCount(12)
+                .inventory(7)
+                .variantStock(3)
+                .canAddToCart(true)
+                .saleable(true)
+                .showable(false)
+                .available(true)
+                .published(true)
+                .hasVariation(true)
+                .hasSelectableVariation(false)
+                .imageUrl("https://example.test/42.jpg")
+                .vendorName("Vendor")
+                .vendorId(9L)
+                .categoryTitle("Category")
+                .preparationDays(2)
+                .freeShipping(true)
+                .shippingIllegalIran(false)
+                .shippingIllegalSameCity(true)
+                .summary("summary")
+                .description("description")
+                .variants(variants)
+                .attributes(attributes)
+                .attributeGroups(groups)
+                .variantsDetailConfirmed(true)
+                .attributesDetailConfirmed(true)
+                .attributeGroupsDetailConfirmed(true)
+                .summaryDetailConfirmed(true)
+                .descriptionDetailConfirmed(true)
+                .inventoryDetailConfirmed(true)
+                .variantStockDetailConfirmed(true)
+                .canAddToCartDetailConfirmed(true)
+                .showableDetailConfirmed(true)
+                .availableDetailConfirmed(true)
+                .publishedDetailConfirmed(true)
+                .detailLoaded(true)
+                .build();
+
+        String url = "https://basalam.com/vendor/product/42";
+        Product enriched = original.withResolvedProductUrl(url);
+
+        assertNull(original.productUrl());
+        assertEquals(url, enriched.productUrl());
+        assertEquals(original.id(), enriched.id());
+        assertEquals(original.title(), enriched.title());
+        assertEquals(original.price(), enriched.price());
+        assertEquals(original.primaryPrice(), enriched.primaryPrice());
+        assertEquals(original.discount(), enriched.discount());
+        assertEquals(original.rating(), enriched.rating());
+        assertEquals(original.reviewCount(), enriched.reviewCount());
+        assertEquals(original.inventory(), enriched.inventory());
+        assertEquals(original.variantStock(), enriched.variantStock());
+        assertEquals(original.canAddToCart(), enriched.canAddToCart());
+        assertEquals(original.saleable(), enriched.saleable());
+        assertEquals(original.showable(), enriched.showable());
+        assertEquals(original.available(), enriched.available());
+        assertEquals(original.published(), enriched.published());
+        assertEquals(original.hasVariation(), enriched.hasVariation());
+        assertEquals(original.hasSelectableVariation(), enriched.hasSelectableVariation());
+        assertEquals(original.imageUrl(), enriched.imageUrl());
+        assertEquals(original.vendorName(), enriched.vendorName());
+        assertEquals(original.vendorId(), enriched.vendorId());
+        assertEquals(original.categoryTitle(), enriched.categoryTitle());
+        assertEquals(original.preparationDays(), enriched.preparationDays());
+        assertEquals(original.freeShipping(), enriched.freeShipping());
+        assertEquals(original.shippingIllegalIran(), enriched.shippingIllegalIran());
+        assertEquals(original.shippingIllegalSameCity(), enriched.shippingIllegalSameCity());
+        assertEquals(original.summary(), enriched.summary());
+        assertEquals(original.description(), enriched.description());
+        assertEquals(original.variants(), enriched.variants());
+        assertEquals(original.attributes(), enriched.attributes());
+        assertEquals(original.attributeGroups(), enriched.attributeGroups());
+        assertEquals(original.variantsDetailConfirmed(), enriched.variantsDetailConfirmed());
+        assertEquals(original.attributesDetailConfirmed(), enriched.attributesDetailConfirmed());
+        assertEquals(original.attributeGroupsDetailConfirmed(), enriched.attributeGroupsDetailConfirmed());
+        assertEquals(original.summaryDetailConfirmed(), enriched.summaryDetailConfirmed());
+        assertEquals(original.descriptionDetailConfirmed(), enriched.descriptionDetailConfirmed());
+        assertEquals(original.inventoryDetailConfirmed(), enriched.inventoryDetailConfirmed());
+        assertEquals(original.variantStockDetailConfirmed(), enriched.variantStockDetailConfirmed());
+        assertEquals(original.canAddToCartDetailConfirmed(), enriched.canAddToCartDetailConfirmed());
+        assertEquals(original.showableDetailConfirmed(), enriched.showableDetailConfirmed());
+        assertEquals(original.availableDetailConfirmed(), enriched.availableDetailConfirmed());
+        assertEquals(original.publishedDetailConfirmed(), enriched.publishedDetailConfirmed());
+        assertEquals(original.detailLoaded(), enriched.detailLoaded());
+    }
+
+    @Test
+    void withResolvedProductUrlPreservesExistingUrlAndIgnoresMissingOrInvalidCandidates() {
+        Product existing = Product.builder().id(1L)
+                .productUrl("https://basalam.com/vendor/product/1").build();
+        assertSame(existing, existing.withResolvedProductUrl("https://basalam.com/other/product/2"));
+        assertSame(existing, existing.withResolvedProductUrl(null));
+        assertSame(existing, existing.withResolvedProductUrl("https://evil.example/p/1"));
+
+        Product noUrl = Product.builder().id(2L).title("No URL").build();
+        assertSame(noUrl, noUrl.withResolvedProductUrl(null));
+        assertSame(noUrl, noUrl.withResolvedProductUrl(""));
+        assertSame(noUrl, noUrl.withResolvedProductUrl("   "));
+        assertSame(noUrl, noUrl.withResolvedProductUrl("not-a-url"));
+        assertSame(noUrl, noUrl.withResolvedProductUrl("https://evil.example/vendor/product/2"));
+        assertSame(noUrl, noUrl.withResolvedProductUrl("https://basalam.com:8443/vendor/product/2"));
+        assertSame(noUrl, noUrl.withResolvedProductUrl("https://basalam.com/"));
+        assertNull(noUrl.productUrl());
     }
 }

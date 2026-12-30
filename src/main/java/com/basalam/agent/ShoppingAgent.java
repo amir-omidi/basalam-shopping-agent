@@ -102,10 +102,11 @@ public class ShoppingAgent implements AutoCloseable {
 
     public void startNewRequest(AgentSession session, String userText, OperationClaim claim) {
         try {
+            String requestText = validateNewRequestText(userText);
             synchronized (session) {
                 requireActiveClaim(session, claim);
                 session.resetForNewRequest();
-                session.originalRequest = userText == null ? "" : userText.strip();
+                session.originalRequest = requestText;
                 OptionalLong budget = BudgetParser.parseToman(session.originalRequest);
                 session.budgetToman = budget.isPresent() ? budget.getAsLong() : null;
                 session.history.add(LlmMessage.user(session.originalRequest));
@@ -122,6 +123,9 @@ public class ShoppingAgent implements AutoCloseable {
                 fail(session, ErrorSanitizer.unexpectedRequestFailure());
             }
         } catch (RuntimeException e) {
+            if (e instanceof IllegalArgumentException) {
+                throw e;
+            }
             if (isClaimActive(session, claim)) {
                 fail(session, ErrorSanitizer.unexpectedRequestFailure());
             } else {
@@ -130,6 +134,20 @@ public class ShoppingAgent implements AutoCloseable {
         } finally {
             releaseOwnedClaim(session, claim);
         }
+    }
+
+    private static final int MAX_USER_TEXT_LENGTH = 2000;
+
+    private static String validateNewRequestText(String userText) {
+        String raw = userText == null ? "" : userText;
+        String text = raw.strip();
+        if (text.isEmpty()) {
+            throw new IllegalArgumentException("متن درخواست خالی است.");
+        }
+        if (raw.length() > MAX_USER_TEXT_LENGTH) {
+            throw new IllegalArgumentException("متن درخواست بیش از حد طولانی است.");
+        }
+        return text;
     }
 
     public void handleUserReply(AgentSession session, String replyText) {
@@ -152,8 +170,9 @@ public class ShoppingAgent implements AutoCloseable {
             synchronized (session) {
                 requireActiveClaim(session, claim);
                 validateReplyState(session);
-                String reply = replyText == null ? "" : replyText.strip();
-                if (reply.isEmpty()) {
+                String rawReply = replyText == null ? "" : replyText;
+                String reply = rawReply.strip();
+                if (reply.isEmpty() || rawReply.length() > MAX_USER_TEXT_LENGTH) {
                     throw new IllegalArgumentException("پاسخ نامعتبر است.");
                 }
                 OptionalLong budget = BudgetParser.parseToman(reply);
@@ -788,6 +807,10 @@ public class ShoppingAgent implements AutoCloseable {
                             fail(session, ErrorSanitizer.malformedLlmFailure());
                             return;
                         }
+                        if (!hasValidToolCallEnvelope(msg.toolCalls())) {
+                            fail(session, ErrorSanitizer.malformedLlmFailure());
+                            return;
+                        }
                         synchronized (session) {
                             // Content on a tool-call response is intermediate protocol text, not a final answer.
                             session.history.add(msg);
@@ -1043,6 +1066,24 @@ public class ShoppingAgent implements AutoCloseable {
 
     record PreparedTool(LlmToolCall call, String name, AgentToolArguments.Validated args, String error,
                         boolean readTool, CompletableFuture<?> future, boolean reused) {}
+
+    private static boolean hasValidToolCallEnvelope(List<LlmToolCall> calls) {
+        Set<String> ids = new HashSet<>();
+        for (LlmToolCall call : calls) {
+            if (call == null) {
+                return false;
+            }
+            String id = call.id();
+            if (id == null || id.isBlank() || !ids.add(id)) {
+                return false;
+            }
+            String name = call.name();
+            if (name == null || name.isBlank()) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     private void executeToolCalls(AgentSession session, List<LlmToolCall> calls, CancellationToken cancellation) {
         int controlCount = 0;
@@ -1441,7 +1482,7 @@ public class ShoppingAgent implements AutoCloseable {
                 ProductSearchPage page = result == null
                         ? new ProductSearchPage(List.of(), null, false)
                         : (ProductSearchPage) result;
-                yield applySearchResult(session, search.q(), search.cursor(), page, reused);
+                yield applySearchResult(session, search, page, reused);
             }
             case AgentToolCatalog.LIST_CATEGORIES -> {
                 List<Category> categories = result == null ? List.of() : (List<Category>) result;
@@ -1466,8 +1507,10 @@ public class ShoppingAgent implements AutoCloseable {
         };
     }
 
-    private String applySearchResult(AgentSession session, String query, Integer cursor,
+    private String applySearchResult(AgentSession session, AgentToolArguments.Search search,
                                      ProductSearchPage page, boolean reused) {
+        String query = search.q();
+        Integer cursor = search.cursor();
         List<Product> rawProducts = page.products();
         List<Product> accepted = new ArrayList<>();
         boolean capReached = false;
@@ -1509,8 +1552,20 @@ public class ShoppingAgent implements AutoCloseable {
         // requests are distinguished by the request's cursor before that flag is used.
         out.put("source", cursor != null ? "listing_cursor"
                 : page.fallback() ? "listing_fallback" : "search");
-        if (page.nextCursor() != null) {
-            out.put("next_cursor", page.nextCursor());
+        String paginationNotice = null;
+        Integer nextCursor = page.nextCursor();
+        if (nextCursor != null && cursor != null) {
+            if (nextCursor.equals(cursor)) {
+                nextCursor = null;
+                paginationNotice = "next_cursor did not advance; pagination stopped";
+            } else if (session.searchCache.hasCachedOrInFlight(new SessionReadCache.SearchKey(
+                    query.strip(), search.rows(), 0, nextCursor))) {
+                nextCursor = null;
+                paginationNotice = "next_cursor would repeat a previous listing page; pagination stopped";
+            }
+        }
+        if (nextCursor != null) {
+            out.put("next_cursor", nextCursor);
         }
         if (reused) {
             out.put("cached", true);
@@ -1536,6 +1591,10 @@ public class ShoppingAgent implements AutoCloseable {
             }
         } else if (duplicateCount > 0) {
             out.put("note", duplicateCount + " already-seen results skipped");
+        }
+        if (paginationNotice != null) {
+            Object existingNote = out.get("note");
+            out.put("note", existingNote == null ? paginationNotice : existingNote + "; " + paginationNotice);
         }
         session.addProgress("جست‌وجو برای «" + query + "»: " + products.size() + " نتیجه قابل نمایش.");
         return Json.write(out);
