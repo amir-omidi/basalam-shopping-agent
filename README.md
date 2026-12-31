@@ -2,6 +2,8 @@
 
 An AI-powered shopping agent designed to understand natural-language product requests, search Basalam's marketplace, and recommend the most relevant products.
 
+![Project Demo](docs/images/demo.gif)
+
 ## Project Background
 
 Developed as a solution to the technical challenge presented by **Basalam at the Sharif University of Technology Job Fair 2026**.
