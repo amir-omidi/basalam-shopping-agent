@@ -2,7 +2,7 @@
 
 The Basalam Shopping Agent is a Java backend that turns a Persian request into an evidence-backed shortlist of Basalam products, built for Basalam's technical challenge at the Sharif University of Technology Job Fair 2026. An LLM reasons over a bounded tool loop; Java controls allowed actions, validates calls, executes HTTP work, and grounds answers in retrieved facts.
 
-![System architecture](docs/images/architecture diagram.png)
+![System architecture](docs/images/architecture-diagram.png)
 
 ## The Problem
 
